@@ -102,3 +102,24 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
   "(P. III)" de ARCHITECTURE y los `TODO (P. III)` del código (señalan trabajo pendiente; se resuelven en cada paso).
 - **Verificación:** venv limpio con Python 3.12.14 → `pip check` sin conflictos, `pytest -q` 350 passed / 3 skipped;
   comandos de ambos jobs del CI ejecutados en local (cobertura 95,5 %; integración 2 passed); YAML validado.
+
+### 2026-11-27 — Paso 1.0: skill oficial de FastAPI
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start` y `step-finish`.
+- **Objetivo:** que el agente escriba la API (pasos 1.1–1.4) con las convenciones de la versión instalada de FastAPI
+  (0.165.0) en vez de patrones antiguos de memoria.
+- **Prompts / proceso:** instalación con `uvx library-skills install --skill fastapi --yes --claude`; lectura completa
+  de la skill y contraste con las decisiones del plan (D2, D4) y las reglas de `AGENTS.md`.
+- **Aceptado:** la skill copiada en `.claude/skills/fastapi/` (versionada con el repo). Se seguirán sus reglas de
+  `Annotated` en parámetros y dependencias, tipos de retorno frente a `response_model`, routers con
+  `prefix`/`tags` propios, endpoints `def` (no `async`) porque los servicios y SQLite son bloqueantes, sin `...` en
+  modelos Pydantic y `max_body_size` para limitar el cuerpo de las peticiones.
+- **Rechazado / ajustado:** la instalación por enlace simbólico (por defecto) falló en Windows sin modo desarrollador
+  (`WinError 1314`) y, además, el enlace apuntaría a `.venv/`, que no se versiona: se usó `--copy`. La copia
+  duplicada que la herramienta crea en `.agents/skills/` se borró (solo usamos Claude Code). De la skill se ignoran
+  FastAPI Cloud, la CLI `fastapi dev/run`, `uv` y OpenTelemetry (usamos Render, `uvicorn`, pip y `logging`, como
+  recoge `AGENTS.md`), y también SQLModel y Asyncer: el repo ya tiene repositorios sobre `sqlite3` detrás de
+  `Protocol`s y añadir dependencias requiere aprobación.
+- **Verificación:** `.claude/skills/fastapi/` con `SKILL.md` + 8 referencias; sin cambios de código ni de
+  dependencias; suite rápida en verde (ver abajo); `/fastapi` disponible al abrir una sesión nueva de Claude Code.
+- **PR:** _(la completa el usuario)_
