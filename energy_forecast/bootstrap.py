@@ -18,6 +18,7 @@ from energy_forecast.infrastructure.repositories import (
 from energy_forecast.infrastructure.weather_client import OpenMeteoForecastClient
 from energy_forecast.services.forecast import ForecastService
 from energy_forecast.services.ingestion import IngestionService
+from energy_forecast.services.queries import ForecastQueryService
 from energy_forecast.services.training import TrainingService
 
 METRICS_FILE_NAME = "metrics.json"
@@ -64,4 +65,14 @@ def build_forecast_service(settings: Settings) -> ForecastService:
         predictions=SqlPredictionRepository(engine),
         runs=SqlPipelineRunRepository(engine),
         ai_client=get_client(settings),
+    )
+
+
+def build_query_service(settings: Settings) -> ForecastQueryService:
+    """SQL repositories + `JoblibModelStore`: read-only, no external clients."""
+    engine = _database(settings)
+    return ForecastQueryService(
+        observations=SqlObservationRepository(engine),
+        predictions=SqlPredictionRepository(engine),
+        model_store=_model_store(settings),
     )

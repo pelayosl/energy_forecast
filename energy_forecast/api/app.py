@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from energy_forecast import __version__
 from energy_forecast.api.errors import register_error_handlers
 from energy_forecast.api.middleware import RequestContextMiddleware
-from energy_forecast.api.routers import forecast, health
+from energy_forecast.api.routers import forecast, health, history, model
 from energy_forecast.config import Settings, load_settings
 from energy_forecast.logging_config import setup_logging
 
@@ -33,4 +33,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
     app.include_router(forecast.router)
+    app.include_router(history.router)
+    app.include_router(model.router)
     return app

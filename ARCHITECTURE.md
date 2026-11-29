@@ -145,7 +145,7 @@ Las filas con `load_mw` NaN o fuera de rango se guardan (sirven para los lags) p
 ### 4.2 Salida: previsión (`Forecast`)
 
 Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.py). Es la forma de
-`reports/forecast_<origen>.json` y de la respuesta de `/forecast` (P. III).
+`reports/forecast_<origen>.json` y de las respuestas de `POST /forecast` y `GET /forecast/latest`.
 
 | Campo | Tipo | Notas |
 |---|---|---|
@@ -161,6 +161,21 @@ Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.
 reglas que el CLI: `origin` sin zona horaria es UTC, se convierte a UTC y debe caer en punto en UTC; `null` = última
 hora con demanda en la BD. Campos desconocidos → 422 (una errata como `explian` no se ignora en silencio).
 `/health` responde `{status, version, ts}` sin tocar BD, modelo ni IA (las comprobaciones llegan en el paso 2.3).
+
+**Endpoints de lectura** ([`services/queries.py`](energy_forecast/services/queries.py), `ForecastQueryService`):
+no escriben ni llaman a servicios externos, así que siguen funcionando con Open-Meteo o el proveedor de IA caídos.
+
+| Endpoint | Respuesta | Errores |
+|---|---|---|
+| `GET /forecast/latest` | `Forecast` de la última ejecución guardada, con la explicación que se le dio | 404 `not_found` si aún no hay ninguna |
+| `GET /history?start&end` | `History`: `{start, end, hours: [{time_utc, load_mw, predicted_mw}]}` | 422 si `start > end` o la ventana supera 31 días |
+| `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
+
+En `/history`, `end` por defecto es la última hora con demanda conocida y `start`, una semana antes; las fechas sin
+zona son UTC (igual que `origin`). Cada hora lleva la demanda real (o `null`) y la predicción **más reciente** para
+ella (`null` si no hay): si varias ejecuciones predijeron la misma hora, gana la de origen más reciente (menor
+antelación) y, a igual origen, la guardada la última. Salen todas las horas observadas (aunque su demanda sea `null`)
+y las horas futuras que solo tienen predicción.
 
 **Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log`. Con `--factory` importar
 el módulo no tiene efectos (no lee `.env` ni configura logs) y una configuración inválida para el proceso al
@@ -226,8 +241,13 @@ infraestructura.
 | Tabla | Columnas | Escribe | Lee |
 |---|---|---|---|
 | `observations` | `time_utc` (PK), `load_mw` (nullable), variables meteo, indicadores | Ingesta | Entrenamiento, previsión, monitorización, `/history` |
-| `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history` |
+| `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history`, `/forecast/latest` |
+| `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción) | `/forecast/latest` |
 | `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Los CLIs | `/pipeline/status` |
+
+Cada previsión **añade** filas: nada se sobrescribe, porque la monitorización compara después cada predicción con
+la demanda real. `forecasts` llegó en el P. III: `init_schema` crea las tablas que falten, así que una BD anterior
+la recibe sin migración, y sus ejecuciones antiguas se leen igual (sin explicación).
 
 ### 4.6 Configuración (`.env`)
 
@@ -243,7 +263,7 @@ configuración es inválida (exit code `2`).
 energy_forecast/       # raíz del repositorio
   energy_forecast/
     domain/            # schema, models, errors, validator, features, modeling, evaluation, predictor, summary
-    services/          # ingestion, training, forecast, monitoring (P. III)
+    services/          # ingestion, training, forecast, queries (lecturas de la API), monitoring (P. III)
     infrastructure/    # dataset_source, db, repositories, weather_client, ai_client, model_store
     cli/               # ingest, train, forecast, pipeline
     api/               # FastAPI: app, errors, middleware, dependencies, schemas, routers (P. III)

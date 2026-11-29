@@ -197,3 +197,37 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
   entrante reutilizado en el log, 422 para origen no en punto y para `explian`; OpenAPI con ambas rutas. Sin
   dependencias nuevas; `grep` de secretos solo con valores falsos de tests.
 - **PR:** _(la de la fase 1, la abre el usuario al terminar la fase)_
+
+### 2026-11-29 — Paso 1.3a: `/forecast/latest`, `/history` y `/model`; la explicación se guarda
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `fastapi`, `code-review`.
+- **Objetivo:** endpoints de lectura para el dashboard que no recalculen ni llamen a servicios externos, y que la
+  última previsión se pueda mostrar con su explicación.
+- **Prompts / proceso:** el agente detectó que `predictions` no guardaba la explicación y planteó la decisión
+  (guardarla en una tabla nueva o llamar al LLM en cada vista); el usuario preguntó para qué sirve `/forecast/latest`
+  y por qué se guardan todas las predicciones, y eligió guardarla. Tests primero (contrato SQL + memoria, servicio y
+  API) → implementación → prueba real con uvicorn → review.
+- **Aceptado:** tabla `forecasts` (una fila por ejecución, `init_schema` la crea en BD existentes sin migración);
+  `PredictionRepository.latest()` y `save_explanation()` (este último para `/explain` del 1.3b) con tests de contrato
+  para SQL y la falsa; `ForecastQueryService` (`services/queries.py`) con `latest_forecast`, `history` (ventana por
+  defecto de 7 días, máximo 31, predicción de menor antelación por hora) y `model_info`; modelos `History` /
+  `HistoryHour`; tipo `UtcDatetime` común para cuerpo y *query string*; dependencia genérica construida una vez con el
+  mismo *lock*.
+- **`/code-review` (8 hallazgos):** corregidos 6 — guardar primero las predicciones y luego la explicación dejaba
+  una ventana en que `/forecast/latest` mostraba la ejecución sin texto y un fallo al guardar el texto tumbaba la
+  previsión: ahora el servicio guarda una sola vez, tras explicar, en una transacción (cambio de comportamiento: si
+  explicar falla por un *bug* no se guarda nada; test nuevo); `/history` elegía la predicción guardada la última y no
+  la de menor antelación, como dice la documentación; `latest()` podía empatar por `created_at` (reloj de ~16 ms en
+  Windows con Python 3.12) y desempatar al azar por un `uuid`: ahora `created_at` es estrictamente creciente (test con
+  el reloj congelado); `/model` con métricas incompletas daba 500 (ahora 503 «reentrena»; el test que esperaba 500 se
+  cambió porque cambió el comportamiento acordado, no para que pasara); el docstring de `History` decía que se omitían
+  horas que en realidad salen; `provider`/`ai_model` como `Text`. **Pospuesto:** `/model` deserializa `model.joblib`
+  entero en cada llamada (~200 ms); va con la mejora ya anotada de cachear el modelo por fecha del fichero.
+- **Errores del agente:** dejé dos líneas sin sentido (un `__new__` de «relleno») en un test al escribirlo desde un
+  script; se vieron al releerlo y se borraron.
+- **Verificación:** `pytest -q` 455 passed; cobertura total 98,4 % (`services/queries.py` 100 %); prueba real con
+  uvicorn contra `data/energy.db` (creada antes de la tabla nueva): `/forecast/latest` encontró la ejecución antigua
+  sin explicación; tras `POST /forecast`, `/forecast/latest` devolvió exactamente la misma respuesta en 20 ms;
+  `/history` 422 con ventana de 59 días; `/model` con las métricas reales (MAE HGB 640). El diff es de ~350 líneas
+  sin tests, por encima del objetivo de 300: se entrega en dos commits.
+- **PR:** _(la de la fase 1)_

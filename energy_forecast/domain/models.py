@@ -46,6 +46,24 @@ class Forecast(DomainModel):
         return self
 
 
+class HistoryHour(DomainModel):
+    """Real demand and prediction for one UTC hour; either can be unknown (`None`)."""
+    time_utc: datetime
+    load_mw: float | None
+    predicted_mw: float | None = Field(default=None, ge=0)
+
+
+class History(DomainModel):
+    """Hourly real demand next to the most recent prediction for each hour, between `start` and `end` (inclusive).
+
+    `hours` has every stored observation hour (its demand may be unknown) plus the hours that only have a
+    prediction (the future ones), in order.
+    """
+    start: datetime
+    end: datetime
+    hours: tuple[HistoryHour, ...]
+
+
 class ForecastSummary(DomainModel):
     """Forecast data already computed by the domain; the LLM only writes them up.
 
