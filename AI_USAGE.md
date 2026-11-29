@@ -40,7 +40,7 @@ Criterio general: ninguna salida de la IA se aceptó sin revisarla y ejecutar lo
 ## Proyecto III — registro por tarea
 
 El Proyecto III se desarrolla con un agente de código (Claude Code) siguiendo el protocolo de
-[`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) §6: una rama y una PR por paso del plan, tests primero, revisión del diff y
+[`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) §6: una rama y una PR por fase (hasta el paso 1.1, una por paso), un commit o varios por paso, tests primero, revisión del diff y
 una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto del agente está en
 [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) y su configuración en `.claude/`.
 
@@ -155,3 +155,45 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
 - **Verificación:** `pytest -q` 387 passed / 3 skipped; suite rápida con cobertura 96,6 % (`api/errors.py` 100 %);
   ~260 líneas cambiadas sin contar tests; `grep` de secretos solo con valores falsos de tests; sin dependencias nuevas.
 - **PR:** _(la completa el usuario)_
+
+### 2026-11-29 — Cambio de protocolo: una rama y una PR por fase
+
+- **Decisión del usuario:** al ser un único desarrollador, las PR por paso solo añadían esperas para fusionar. Desde el
+  paso 1.2 hay una rama por fase (`phase1/api-core`) y una PR al final de la fase; cada paso sigue cerrándose con sus
+  comprobaciones, su entrada aquí y su plan de commits, así que el historial conserva una unidad revisable por paso.
+- **Cambiado:** `DEVELOPMENT_PLAN.md` §6, skills `step-start` / `step-finish` y la memoria del agente.
+
+### 2026-11-29 — Paso 1.2: `/health`, `/forecast` y dependencias
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `fastapi`, `code-review`.
+- **Objetivo:** exponer la previsión por HTTP con el mismo `ForecastService` que el CLI y la configuración validada al
+  arrancar.
+- **Prompts / proceso:** plan → el usuario pidió justificar los cambios de contrato y de diseño antes de aprobarlo →
+  tests primero (17 de 18 fallaban con 404) → implementación → prueba real con uvicorn → review.
+- **Aceptado:** `ForecastRequest` con las reglas del CLI (sin zona = UTC, en punto en UTC, campos desconocidos → 422,
+  cuerpo opcional); `HealthResponse` con `version`; ajustes en `app.state` y servicio construido con `bootstrap` la
+  primera vez que se usa (con *lock*), en lugar del `lru_cache` de módulo que decía el plan, para que los `Settings` de
+  `create_app` sean los únicos y crear la app no abra `data/energy.db`; arranque con
+  `uvicorn energy_forecast.api.app:create_app --factory --no-access-log` en lugar de `app = create_app()` a nivel de
+  módulo, para que importar el módulo (los tests) no lea `.env` ni configure logs. Plan (1.2 y 5.1) y README
+  actualizados. Rutas `def` (servicio y SQLite bloqueantes) y tipos de retorno en vez de `response_model`, según la
+  skill de FastAPI; `responses` documenta 422/500/502/503/504 con `ErrorResponse`.
+- **`/code-review` (5 hallazgos):** corregidos 2 — un `origin` fuera del rango de pandas (año 3000) o que desborda al
+  pasar a UTC (año 1) daba 500; ahora 422 (años 2000–2100) — y un docstring en español. **Pospuesto al 1.4:** el
+  servicio pide el tiempo a Open-Meteo antes de comprobar el histórico, y un origen anterior a la ventana de Open-Meteo
+  (~3 meses) da 502 en vez de 422 (anotado en la fila 1.4 del plan). **Rechazados:** «el 504 documentado nunca
+  ocurre» (lo hace el 1.4, como en el 1.1); «si construir el servicio falla, se reintenta en cada petición sin log»
+  (reintentar es lo deseable si la BD vuelve, y el middleware ya registra la excepción con traza y `request_id`).
+- **Errores del agente:** en el plan dije que cargar el modelo en cada previsión costaba «unos ms»; medido en local
+  son ~160–190 ms de ~1,2 s (el resto es sobre todo Open-Meteo), y además repite los `InconsistentVersionWarning` de
+  sklearn (modelo entrenado con 1.9.0, venv con 1.9.1: basta reentrenar). Se mantiene la carga por petición para que un
+  reentrenamiento se use sin reiniciar; una caché por fecha de modificación del fichero queda como mejora. Mi ejemplo
+  de `origin` mal formado (`10:30+05:30`) sí era una hora en punto en UTC; se repitió la prueba con `19:30Z`. Una nota
+  escrita con `python -c` entre comillas dobles perdió el texto entre acentos graves (sustitución de comandos de bash);
+  se corrigió desde un script.
+- **Verificación:** `pytest -q` 408 passed (ya ningún test omitido; `tests/api/test_api.py` reescrito); cobertura de
+  `api/` ≥ 94 % por fichero; uvicorn local contra `data/energy.db` y `model.joblib` reales: `/health` 200,
+  `POST /forecast` 200 con 24 predicciones y `provider: mock` (`AI_PROVIDER=mock` en el entorno), `X-Request-ID`
+  entrante reutilizado en el log, 422 para origen no en punto y para `explian`; OpenAPI con ambas rutas. Sin
+  dependencias nuevas; `grep` de secretos solo con valores falsos de tests.
+- **PR:** _(la de la fase 1, la abre el usuario al terminar la fase)_

@@ -1,14 +1,16 @@
-"""`GET /health`: ¿está vivo el servicio?"""
+"""`GET /health`: is the service alive?"""
+
+from datetime import datetime, timezone
 
 from fastapi import APIRouter
 
+from energy_forecast import __version__
 from energy_forecast.api.schemas import HealthResponse
 
 router = APIRouter(tags=["ops"])
 
 
-@router.get("/health", response_model=HealthResponse)
+@router.get("/health")
 def health() -> HealthResponse:
-    """Respuesta inmediata, sin tocar BD, modelo ni IA."""
-    # TODO: devolver `HealthResponse(status="ok", ts=<ahora en UTC>)`.
-    raise NotImplementedError
+    """Immediate answer, without touching the database, the model or the AI provider (checks come in step 2.3)."""
+    return HealthResponse(status="ok", version=__version__, ts=datetime.now(timezone.utc))

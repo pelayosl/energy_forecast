@@ -347,7 +347,7 @@ corto cuando la demanda sube deprisa.
 
 ## Qué se ampliará en el Proyecto III
 
-API FastAPI (`uvicorn energy_forecast.api.app:app`), dashboard, monitorización y despliegue.
+API FastAPI (`uvicorn energy_forecast.api.app:create_app --factory --no-access-log`), dashboard, monitorización y despliegue.
 
 Posibles mejoras del modelo, a partir de las limitaciones anteriores:
 

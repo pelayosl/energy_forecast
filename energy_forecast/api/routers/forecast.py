@@ -1,27 +1,28 @@
-"""`POST /forecast`: previsión de 24 h (mismo `ForecastService` que el CLI)."""
+"""`POST /forecast`: 24 h forecast (the same `ForecastService` as the CLI)."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
-from energy_forecast.api.dependencies import get_forecast_service
+from energy_forecast.api.dependencies import ForecastServiceDep
 from energy_forecast.api.schemas import ErrorResponse, ForecastRequest
 from energy_forecast.domain.models import Forecast
-from energy_forecast.services.forecast import ForecastService
 
 router = APIRouter(tags=["forecast"])
 
-
-@router.post(
-    "/forecast",
-    response_model=Forecast,
-    responses={422: {"model": ErrorResponse}, 502: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
-)
-def forecast(
-    request: ForecastRequest, service: ForecastService = Depends(get_forecast_service)
-) -> Forecast:
-    """Valida la petición y devuelve el `Forecast` del servicio tal cual (es el contrato de salida)."""
-    # TODO: `return service.forecast(request.origin, request.explain)`.
-    # TODO: la ruta no contiene lógica: los errores de dominio los traducen los manejadores de `app.py`.
-    raise NotImplementedError
+ERROR_RESPONSES = {
+    422: {"model": ErrorResponse, "description": "Invalid request or not enough history before the origin"},
+    500: {"model": ErrorResponse, "description": "Unexpected error"},
+    502: {"model": ErrorResponse, "description": "The weather forecast service failed"},
+    503: {"model": ErrorResponse, "description": "No trained model"},
+    504: {"model": ErrorResponse, "description": "An external service did not answer in time"},
+}
 
 
-# TODO (P. III): `GET /history`, `POST /explain`, `GET /metrics` (MonitoringService) y `GET /pipeline/status`.
+@router.post("/forecast", responses=ERROR_RESPONSES)
+def forecast(service: ForecastServiceDep, request: ForecastRequest | None = None) -> Forecast:
+    """Predicts the 24 hours after `origin` and explains them; an empty body means the defaults.
+
+    No logic here: domain errors are translated by the handlers in `api/errors.py`. A failing AI provider never
+    fails the request: the response says `provider: "mock-fallback"`.
+    """
+    request = request or ForecastRequest()
+    return service.forecast(request.origin, request.explain)

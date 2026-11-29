@@ -156,6 +156,18 @@ Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.
 | `provider` | `mock` \| `nvidia` \| `mock-fallback` \| null | |
 | `ai_model` | str \| null | `null` con el mock |
 
+**Petición de `/forecast`** (`ForecastRequest` en [`api/schemas.py`](energy_forecast/api/schemas.py)):
+`{"origin": datetime | null, "explain": bool}`, ambos opcionales (sin cuerpo = valores por defecto). Mismas
+reglas que el CLI: `origin` sin zona horaria es UTC, se convierte a UTC y debe caer en punto en UTC; `null` = última
+hora con demanda en la BD. Campos desconocidos → 422 (una errata como `explian` no se ignora en silencio).
+`/health` responde `{status, version, ts}` sin tocar BD, modelo ni IA (las comprobaciones llegan en el paso 2.3).
+
+**Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log`. Con `--factory` importar
+el módulo no tiene efectos (no lee `.env` ni configura logs) y una configuración inválida para el proceso al
+arrancar. Los servicios se construyen con `bootstrap` desde los `Settings` de `create_app` la primera vez que una
+ruta los necesita y se reutilizan ([`api/dependencies.py`](energy_forecast/api/dependencies.py)). El modelo se
+carga en cada previsión, así que un reentrenamiento se usa sin reiniciar la API.
+
 **Errores de la API** ([`api/errors.py`](energy_forecast/api/errors.py)). Todas las respuestas de error tienen el mismo
 cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorResponse` en
 [`api/schemas.py`](energy_forecast/api/schemas.py)). Los clientes deciden por `code`, no por el texto de `message`.
