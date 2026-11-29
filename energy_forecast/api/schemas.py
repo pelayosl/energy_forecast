@@ -15,8 +15,16 @@ class ForecastRequest(BaseModel):
     explain: bool = True
 
 
+class ErrorDetail(BaseModel):
+    code: str  # stable, machine-readable (e.g. `insufficient_history`): clients branch on it, not on `message`
+    message: str  # for people; 5xx errors give a fixed text, the real cause stays in the server log
+    request_id: str  # same value as the `X-Request-ID` header and the access-log line
+
+
 class ErrorResponse(BaseModel):
-    error: str
+    """Body of every error response (ARCHITECTURE §4.2)."""
+
+    error: ErrorDetail
 
 
 # TODO (P. III): esquemas de `/history`, `/metrics` y `/pipeline/status`.

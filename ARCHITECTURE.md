@@ -156,7 +156,35 @@ Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.
 | `provider` | `mock` \| `nvidia` \| `mock-fallback` \| null | |
 | `ai_model` | str \| null | `null` con el mock |
 
-En la API (P. III): `400/422` entrada inválida, `502/503` proveedor externo caído, `500` error inesperado.
+**Errores de la API** ([`api/errors.py`](energy_forecast/api/errors.py)). Todas las respuestas de error tienen el mismo
+cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorResponse` en
+[`api/schemas.py`](energy_forecast/api/schemas.py)). Los clientes deciden por `code`, no por el texto de `message`.
+
+| Causa | HTTP | `code` | `message` |
+|---|---|---|---|
+| Petición inválida (validación de FastAPI/Pydantic, JSON mal formado) | 422 | `validation_error` | Campos y motivo (máx. 3) |
+| `ValidationError` / `SchemaError` | 422 | `validation_error` | Mensaje de la excepción |
+| `InsufficientHistoryError` | 422 | `insufficient_history` | Mensaje de la excepción |
+| `ModelNotFoundError` | 503 | `model_unavailable` | Texto fijo |
+| `ExternalServiceError` (Open-Meteo, NVIDIA) | 502 | `upstream_error` | Texto fijo |
+| `ExternalTimeoutError` (subclase de la anterior; los clientes la lanzan desde el paso 1.4) | 504 | `upstream_timeout` | Texto fijo |
+| `AppError` de la propia API (404, 401, 409…) | el suyo | el suyo | el suyo |
+| Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
+| Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
+
+Las validaciones siempre son 422, nunca 400. En los 5xx el cliente recibe un texto fijo y la causa real (URL, detalle
+del proveedor, traza) se escribe en el log con el `request_id`. Un `ValueError` del servicio no se traduce: es un 500,
+porque también lo lanzan errores internos; la API valida antes su entrada para que llegue como 422.
+
+**`request_id` y log de acceso** ([`api/middleware.py`](energy_forecast/api/middleware.py)). Cada petición tiene un
+`request_id`: se reutiliza el `X-Request-ID` entrante si es seguro (1–64 caracteres `[A-Za-z0-9._-]`) y si no se genera
+uno. Va en la cabecera `X-Request-ID` de todas las respuestas, en el cuerpo de error y en una línea de log por petición,
+`event=request method=… path=… status=… latency_ms=… request_id=…`, escrita en stdout (`status=-` si no llegó a
+enviarse respuesta, p. ej. el cliente cortó). La ruta se registra re-codificada (`%0A`, espacios e `=` escapados) para
+que no se puedan falsificar líneas ni campos. Nunca se registran cabeceras (`Authorization`), *query strings* ni
+cuerpos. El access log propio de uvicorn sí incluye la *query string*, así que se desactiva al arrancar
+(`--no-access-log`). Como red de seguridad, `setup_logging` (CLIs y API) usa un formateador que oculta valores con
+forma de clave en cada línea y traza: `nvapi-…`, `Bearer …` y `api_key=` / `token=` / `secret=` / `password=`.
 
 ### 4.3 Borde IA: `ForecastSummary`
 
@@ -206,7 +234,7 @@ energy_forecast/       # raíz del repositorio
     services/          # ingestion, training, forecast, monitoring (P. III)
     infrastructure/    # dataset_source, db, repositories, weather_client, ai_client, model_store
     cli/               # ingest, train, forecast, pipeline
-    api/               # FastAPI: app, dependencies, schemas, routers (P. III)
+    api/               # FastAPI: app, errors, middleware, dependencies, schemas, routers (P. III)
     bootstrap.py       # composición a partir de Settings
     config.py          # lectura de .env
     logging_config.py
