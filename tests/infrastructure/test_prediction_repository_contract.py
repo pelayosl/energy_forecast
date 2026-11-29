@@ -69,3 +69,58 @@ def test_between_without_predictions_is_empty(repo):
 
     assert stored.empty
     assert list(stored.columns) == PREDICTION_COLUMNS
+
+
+def test_latest_without_forecasts_is_none(repo):
+    assert repo.latest() is None
+
+
+def test_latest_returns_the_most_recent_run(repo):
+    repo.save(make_forecast())
+    newer = make_forecast(origin=ORIGIN + timedelta(hours=1), model_version="hgb-test-2")
+    repo.save(newer)
+
+    assert repo.latest() == newer
+
+
+def test_latest_of_a_run_without_explanation_has_no_explanation(repo):
+    repo.save(make_forecast())
+
+    latest = repo.latest()
+
+    assert latest == make_forecast()
+    assert (latest.explanation, latest.provider, latest.ai_model) == (None, None, None)
+
+
+def test_latest_includes_the_saved_explanation(repo):
+    run_id = repo.save(make_forecast())
+
+    repo.save_explanation(run_id, "Demand peaks at 21:00.", provider="nvidia", ai_model="owner/model")
+
+    assert repo.latest() == make_forecast().model_copy(
+        update={"explanation": "Demand peaks at 21:00.", "provider": "nvidia", "ai_model": "owner/model"}
+    )
+
+
+def test_saving_an_explanation_again_replaces_it(repo):
+    run_id = repo.save(make_forecast())
+    repo.save_explanation(run_id, "First text.", provider="mock", ai_model=None)
+
+    repo.save_explanation(run_id, "Second text.", provider="nvidia", ai_model="owner/model")
+
+    latest = repo.latest()
+    assert (latest.explanation, latest.provider, latest.ai_model) == ("Second text.", "nvidia", "owner/model")
+
+
+def test_explanation_of_an_unknown_run_is_rejected(repo):
+    with pytest.raises(ValueError, match="Unknown run_id"):
+        repo.save_explanation("does-not-exist", "Text.", provider="mock", ai_model=None)
+
+
+def test_latest_times_are_utc(repo):
+    repo.save(make_forecast())
+
+    latest = repo.latest()
+
+    assert latest.origin.utcoffset() == timedelta(0)
+    assert all(p.time_utc.utcoffset() == timedelta(0) for p in latest.predictions)

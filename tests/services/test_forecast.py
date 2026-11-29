@@ -211,3 +211,43 @@ def test_predictions_are_saved_even_if_the_explanation_fails(observations, weath
     ForecastService(observations, weather, store, predictions, runs, ai_client=FailingAIClient()).forecast()
 
     assert len(predictions.saved) == 1
+
+
+def test_the_stored_forecast_includes_the_explanation(service, predictions):
+    forecast = service.forecast()
+
+    assert predictions.latest() == forecast
+    assert predictions.latest().explanation
+
+
+def test_the_stored_forecast_records_the_fallback_provider(observations, weather, store, predictions, runs):
+    forecast = ForecastService(
+        observations, weather, store, predictions, runs, ai_client=FailingAIClient()
+    ).forecast()
+
+    assert predictions.latest().provider == FALLBACK_PROVIDER == forecast.provider
+
+
+def test_a_forecast_without_explanation_is_stored_without_one(service, predictions):
+    service.forecast(explain=False)
+
+    assert predictions.latest().explanation is None
+
+
+class _BrokenAIClient:
+    """Fails with something that is not an `ExternalServiceError`: a bug, not a provider outage."""
+    name = "nvidia"
+    model = "fake/model"
+
+    def explain(self, summary):
+        raise RuntimeError("bug while explaining")
+
+
+def test_an_unexpected_error_while_explaining_saves_nothing(observations, weather, store, predictions, runs):
+    service = ForecastService(observations, weather, store, predictions, runs, ai_client=_BrokenAIClient())
+
+    with pytest.raises(RuntimeError, match="bug while explaining"):
+        service.forecast()
+
+    assert predictions.saved == []  # all or nothing: never a run without its explanation
+    assert [run["status"] for run in runs.runs.values()] == ["error"]

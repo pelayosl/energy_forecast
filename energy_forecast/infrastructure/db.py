@@ -15,6 +15,7 @@ from energy_forecast.domain.schema import FLAG_COLUMNS, TARGET_COLUMN, TIME_COLU
 OBSERVATIONS_TABLE = "observations"
 PREDICTIONS_TABLE = "predictions"
 PIPELINE_RUNS_TABLE = "pipeline_runs"
+FORECASTS_TABLE = "forecasts"
 
 metadata = MetaData()
 
@@ -38,6 +39,21 @@ predictions = Table(
     Column("origin", DateTime, nullable=False),
     Column("predicted_mw", Float, nullable=False),
     Column("model_version", String(64), nullable=False),
+)
+
+# One row per forecast run (same `run_id` as its 24 `predictions` rows): what the forecast said besides the
+# numbers. Added in Project III; runs saved before it have predictions but no row here (read as no explanation).
+forecasts = Table(
+    FORECASTS_TABLE,
+    metadata,
+    Column("run_id", String(32), primary_key=True),
+    Column("origin", DateTime, nullable=False),
+    Column("created_at", DateTime, nullable=False),
+    Column("model_version", String(64), nullable=False),
+    Column("explanation", Text, nullable=True),
+    # Text, not String(n): both come from configuration, and Postgres would reject a longer model id
+    Column("provider", Text, nullable=True),
+    Column("ai_model", Text, nullable=True),
 )
 
 pipeline_runs = Table(

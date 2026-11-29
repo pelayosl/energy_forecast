@@ -11,11 +11,14 @@ from energy_forecast.domain.models import Forecast, HourlyPrediction
 from energy_forecast.domain.schema import HORIZON_HOURS, REQUIRED_COLUMNS
 from energy_forecast.domain.validator import validate_observations
 from energy_forecast.infrastructure.db import (
+    FORECASTS_TABLE,
     OBSERVATIONS_TABLE,
     PIPELINE_RUNS_TABLE,
     PREDICTIONS_TABLE,
     create_db_engine,
     init_schema,
+    pipeline_runs,
+    predictions,
 )
 from energy_forecast.infrastructure.repositories import (
     SqlObservationRepository,
@@ -236,6 +239,41 @@ def test_each_save_gets_a_new_run_id(engine):
     stored = repo.between(ORIGIN, ORIGIN + timedelta(hours=HORIZON_HOURS))
     assert first != second
     assert len(stored) == 2 * HORIZON_HOURS
+
+
+def test_runs_saved_in_the_same_clock_tick_keep_their_order(engine, monkeypatch):
+    frozen = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr("energy_forecast.infrastructure.repositories._now_utc", lambda: frozen)
+    repo = SqlPredictionRepository(engine)
+
+    repo.save(make_forecast(base_mw=30_000.0))
+    repo.save(make_forecast(base_mw=40_000.0))
+
+    assert repo.latest().predictions[0].predicted_mw == 40_001.0
+    created = repo.between(ORIGIN, ORIGIN + timedelta(hours=1)).groupby("run_id")["created_at"].first()
+    assert created.nunique() == 2
+
+
+def test_init_schema_adds_the_forecasts_table_to_an_existing_database(tmp_path):
+    # A database created before the `forecasts` table existed (Project II / step 1.2)
+    engine = create_db_engine(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    for table in (predictions, pipeline_runs):
+        table.create(engine)
+    with engine.begin() as connection:
+        connection.execute(predictions.insert(), [
+            {"run_id": "old-run", "target_time_utc": (ORIGIN + timedelta(hours=h)).replace(tzinfo=None),
+             "created_at": ORIGIN.replace(tzinfo=None), "origin": ORIGIN.replace(tzinfo=None),
+             "predicted_mw": 30_000.0 + h, "model_version": "hgb-old"}
+            for h in range(1, HORIZON_HOURS + 1)
+        ])
+
+    init_schema(engine)
+
+    assert FORECASTS_TABLE in inspect(engine).get_table_names()
+    latest = SqlPredictionRepository(engine).latest()  # runs without a `forecasts` row are still found
+    assert latest.model_version == "hgb-old"
+    assert latest.explanation is None
+    engine.dispose()
 
 
 # ---------------------------------------------------------------- pipeline runs

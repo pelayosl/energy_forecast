@@ -64,8 +64,9 @@ class ForecastService:
         self._ai_client = ai_client if ai_client is not None else MockClient()
 
     def forecast(self, origin: datetime | None = None, explain: bool = True) -> Forecast:
-        """Predicts the 24 hours after `origin` (by default, the last hour with known demand), saves them
-        and, if `explain`, adds the AI explanation.
+        """Predicts the 24 hours after `origin` (by default, the last hour with known demand), adds the AI
+        explanation if `explain`, and saves the result once: predictions and explanation together, so
+        `/forecast/latest` never shows a run whose explanation is still being written.
 
         The run is recorded in `pipeline_runs`. On any error it is marked as `error` and the exception is
         re-raised: `ModelNotFoundError` (no trained model), `InsufficientHistoryError` (not enough history
@@ -76,6 +77,8 @@ class ForecastService:
         try:
             prediction = self._predict(origin)
             forecast = self._explain(prediction) if explain else prediction.forecast
+            # Saved after the explanation: an AI failure cannot lose the predictions (it falls back to the mock)
+            self._predictions.save(forecast)
         except Exception as exc:
             self._runs.finish(run_id, "error", error=f"{type(exc).__name__}: {exc}")
             logger.error("Forecast failed (run %s): %s", run_id, exc)
@@ -99,8 +102,6 @@ class ForecastService:
         weather_forecast = self._weather.next_hours(origin)
         features = build_inference_frame(history, weather_forecast, origin)
         forecast = predict_forecast(stored.model, features, origin, stored.version)
-        # The predictions are saved before the explanation: they do not depend on the AI provider
-        self._predictions.save(forecast)
         return _Prediction(forecast, history, weather_forecast, stored.metrics)
 
     def _explain(self, prediction: _Prediction) -> Forecast:
