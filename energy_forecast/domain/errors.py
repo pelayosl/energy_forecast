@@ -23,3 +23,7 @@ class ModelNotFoundError(Exception):
 
 class ExternalServiceError(Exception):
     '''An external service failed (Open-Meteo, NVIDIA API Catalog)'''
+
+
+class ExternalTimeoutError(ExternalServiceError):
+    '''An external service did not answer in time'''

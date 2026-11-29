@@ -123,3 +123,35 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
 - **Verificación:** `.claude/skills/fastapi/` con `SKILL.md` + 8 referencias; sin cambios de código ni de
   dependencias; suite rápida en verde (ver abajo); `/fastapi` disponible al abrir una sesión nueva de Claude Code.
 - **PR:** _(la completa el usuario)_
+
+### 2026-11-27 — Paso 1.1: contrato de errores, `request_id` y log de acceso de la API
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `fastapi`, `code-review`.
+- **Objetivo:** que todos los errores de la API tengan el mismo cuerpo `{"error": {"code", "message", "request_id"}}`
+  con el código HTTP correcto, y que cada petición deje una línea de log trazable sin exponer secretos.
+- **Prompts / proceso:** explicar → plan (el usuario pidió justificar los cambios de contrato antes de aprobarlo) →
+  tests primero (`tests/api/test_errors.py`, fallando por `ModuleNotFoundError`) → implementación → review.
+- **Aceptado:** `api/errors.py` (tabla excepción de dominio → HTTP/`code`, `AppError` para errores propios de la API,
+  manejadores de validación y de `HTTPException` con el mismo cuerpo); `api/middleware.py` ASGI puro (reutiliza un
+  `X-Request-ID` seguro o genera uno, una línea `event=request …` por petición, construye él mismo el 500 para que lleve
+  `request_id` y línea de log); `ExternalTimeoutError` como subclase de `ExternalServiceError`; `setup_logging(stream=)`
+  para que la API escriba en stdout; `create_app(settings)`; `__version__`. En los 5xx el cliente recibe un texto fijo y
+  la causa va al log.
+- **Cambios al plan aceptados por el usuario:** quitar el `skip` de `tests/api/test_api.py` pasa al 1.2 (prueba rutas
+  del 1.2); un `ValueError` del servicio queda como 500 (también lo lanzan errores internos) y la entrada se validará en
+  el esquema de la petición.
+- **`/code-review` (8 hallazgos):** corregidos 6 — inyección de líneas de log por la ruta (`%0A` decodificado; ahora se
+  re-codifica), mensajes de proveedor con posibles credenciales en el log (formateador que oculta `nvapi-…`, `Bearer …`,
+  `api_key=`/`token=`…, también en trazas), `HTTPException` 5xx que mostraba su detalle, `status=500` falso cuando el
+  cliente corta (`status=-`), `detail` no textual mostrado como `repr` y comentarios en español en código.
+  **Rechazados / pospuestos:** «el 504 nunca ocurre porque nadie lanza `ExternalTimeoutError`» (cierto, pero es el
+  paso 1.4 del plan; ARCHITECTURE lo indica); «faltan 500/504 en `responses` de `/forecast`» (la ruta se implementa en
+  el 1.2); aplicar el texto fijo también a `AppError` 5xx (sus mensajes se escriben para el cliente por definición).
+- **Errores del agente:** un test de «sin secretos en el log» fallaba porque el logger del propio cliente de test
+  (`httpx`) registra la URL completa; el test se acotó a los loggers de la app (el fallo era del test, no del código).
+  De ahí salió una tarea real: el access log de uvicorn incluye la *query string*, así que se arrancará con
+  `--no-access-log` (anotado en ARCHITECTURE para el 5.1). Dos ediciones por *heredoc* corrompieron escapes (`\1`,
+  `\n`); se detectaron con los tests y se corrigieron.
+- **Verificación:** `pytest -q` 387 passed / 3 skipped; suite rápida con cobertura 96,6 % (`api/errors.py` 100 %);
+  ~260 líneas cambiadas sin contar tests; `grep` de secretos solo con valores falsos de tests; sin dependencias nuevas.
+- **PR:** _(la completa el usuario)_
