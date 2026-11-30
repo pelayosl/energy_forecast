@@ -117,3 +117,23 @@ class TrainingResult(DomainModel):
     test_start: datetime
     test_end: datetime
     features: tuple[str, ...]
+
+
+class LiveMetrics(DomainModel):
+    """Error of the stored forecasts against the real demand ingested afterwards, over `[start, end]` (`/metrics`).
+
+    Only "verified" hours count: those with a stored prediction (the most recent one per hour, as in `History`) and
+    known real demand. With none yet, `metrics`, `mae_by_hour` and `mae_ratio` are `None`: not an error.
+    `test_mae_mw` is the test MAE of the saved model (`None` without a model); `mae_ratio` = live MAE / test MAE.
+    `model_versions` lists the models behind the verified hours, oldest first: after a retrain the window can mix
+    several, and the last one is the most recent.
+    """
+    start: datetime
+    end: datetime
+    days: int = Field(ge=1)
+    verified_hours: int = Field(ge=0)
+    metrics: ModelMetrics | None
+    mae_by_hour: dict[int, float] | None  # local hour (0-23) → MAE, only the hours with verified predictions
+    test_mae_mw: float | None = Field(ge=0)
+    mae_ratio: float | None = Field(ge=0)
+    model_versions: tuple[str, ...]

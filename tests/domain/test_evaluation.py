@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from energy_forecast.domain.evaluation import evaluate, mae, mae_by_hour, mape, rmse
+from energy_forecast.domain.evaluation import best_model_test_mae, evaluate, mae, mae_by_hour, mape, rmse
 from energy_forecast.domain.models import ModelMetrics
 
 
@@ -121,3 +121,25 @@ def test_mae_by_hour_requires_timezone_aware_index(index):
 def test_mae_by_hour_with_different_lengths_raises():
     with pytest.raises(ValueError, match="same length"):
         mae_by_hour(hourly_series([1.0, 2.0]), [1.0])
+
+
+# ---------------------------------------------------------------- test MAE of the saved model
+
+
+def test_best_model_test_mae_reads_the_metrics_saved_by_train():
+    saved = {"best_model": "hgb", "metrics": {"hgb": {"mae": 640.4, "rmse": 930.0}, "ridge": {"mae": 900.0}}}
+
+    assert best_model_test_mae(saved) == 640.4
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [{}, {"best_model": "hgb"}, {"best_model": "hgb", "metrics": {"ridge": {"mae": 1.0}}},
+     {"best_model": "hgb", "metrics": {"hgb": {"mae": "n/a"}}}, {"best_model": "hgb", "metrics": None},
+     {"best_model": "hgb", "metrics": {"hgb": {"mae": float("nan")}}},
+     {"best_model": "hgb", "metrics": {"hgb": {"mae": float("inf")}}},
+     {"best_model": "hgb", "metrics": {"hgb": {"mae": -1.0}}}],
+    ids=["empty", "no-metrics", "best-missing", "not-a-number", "metrics-null", "nan", "infinite", "negative"],
+)
+def test_best_model_test_mae_is_none_when_unknown(saved):
+    assert best_model_test_mae(saved) is None

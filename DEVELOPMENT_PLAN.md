@@ -192,7 +192,7 @@ Each row: files → tests → done criteria. Mark the row ✅ in this file when 
 
 | # | What | Tests | Done when |
 |---|---|---|---|
-| 2.1 | `MonitoringService.error_metrics` (join predictions with observations by hour, reuse `domain/evaluation.py`), plus MAE by hour and "live MAE / test MAE" ratio; `/metrics` | service tests with in-memory repos (known errors → known MAE) | `/metrics` returns real numbers after a few forecasts |
+| 2.1 ✅ | `MonitoringService.error_metrics` (join predictions with observations by hour, reuse `domain/evaluation.py`), plus MAE by hour and "live MAE / test MAE" ratio; `/metrics` | service tests with in-memory repos (known errors → known MAE) | `/metrics` returns real numbers after a few forecasts. Also done here: model cache in `JoblibModelStore` (reload only when `model.joblib` changes) |
 | 2.2 | `PipelineRunRepository.recent(kind, limit)`; `/pipeline/status`; decide whether `/explain` calls are recorded as an `explain` run kind (left out in 1.3b) | repo contract tests | Last ingest/train/forecast runs visible |
 | 2.3 | Actionable `/health`: checks `model` (file exists / loaded), `database` (cheap `SELECT 1`), `last_pipeline_run` (failed or older than 36 h → degraded), `ai_provider` (last known AI call status, no live call); `version` from package | tests forcing each check to `degraded` | `/health` never calls Open-Meteo/NVIDIA and still says what's wrong |
 | 2.4 | Drift signal: if live MAE over the last 7 days > 1.5 × test MAE, `/metrics` flags `drift: true` and `/health` reports it | unit test of the rule | Shown in the dashboard ops view |

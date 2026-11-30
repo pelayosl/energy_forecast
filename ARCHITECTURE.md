@@ -171,6 +171,22 @@ no escriben ni llaman a servicios externos, así que siguen funcionando con Open
 | `GET /forecast/latest` | `Forecast` de la última ejecución guardada, con la explicación que se le dio | 404 `not_found` si aún no hay ninguna |
 | `GET /history?start&end` | `History`: `{start, end, hours: [{time_utc, load_mw, predicted_mw}]}` | 422 si `start > end` o la ventana supera 31 días |
 | `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
+| `GET /metrics?days=7` | `LiveMetrics`: error en vivo de las previsiones guardadas frente a la demanda real (ver abajo) | 422 si `days` no es un entero entre 1 y 90 |
+
+**`/metrics`** ([`services/monitoring.py`](energy_forecast/services/monitoring.py), cálculo puro en
+[`domain/monitoring.py`](energy_forecast/domain/monitoring.py)). Respuesta `{start, end, days, verified_hours,
+metrics: {mae, rmse, mape} | null, mae_by_hour: {hora local: MAE} | null, test_mae_mw | null, mae_ratio | null,
+model_versions}`. La ventana son `days` días completos (`days` × 24 horas) que terminan en la última hora con demanda
+conocida: las posteriores aún no se pueden verificar. Una hora está **verificada** si tiene predicción guardada y
+demanda real conocida; si varias ejecuciones la predijeron, cuenta la más reciente, con la misma regla que `/history`
+(`latest_prediction_per_hour`), así que el dashboard dibuja exactamente las predicciones cuyo error se calcula y una
+re-ejecución no cuenta dos veces. Sin horas verificadas responde 200 con `verified_hours: 0` y `metrics`,
+`mae_by_hour` y `mae_ratio` a `null` (no es un error). `test_mae_mw` es el MAE de test del modelo guardado y
+`mae_ratio` = MAE en vivo / MAE de test; sin modelo ambos son `null`, pero el resto funciona: vigilar previsiones
+pasadas no depende del modelo actual. `model_versions` lista los modelos de las horas verificadas, del más antiguo
+al más reciente: tras un reentrenamiento la ventana puede mezclar varios. Un MAE de test guardado que no sea un número
+finito ≥ 0 se trata como desconocido (`null`). El MAE en vivo suele ser algo mayor que el de test porque usa el
+tiempo **previsto** y no el observado (primera medida local: 740 MW frente a 640 MW, ratio 1,16, con 72 horas).
 
 **`POST /explain`** (`ExplainRequest` / `ExplainResponse`): `{"origin": datetime | null}` (sin cuerpo = la última
 previsión guardada) → `{origin, explanation, provider, ai_model}`. Explica una previsión **ya guardada** (nunca
@@ -192,8 +208,13 @@ y las horas futuras que solo tienen predicción.
 **Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log`. Con `--factory` importar
 el módulo no tiene efectos (no lee `.env` ni configura logs) y una configuración inválida para el proceso al
 arrancar. Los servicios se construyen con `bootstrap` desde los `Settings` de `create_app` la primera vez que una
-ruta los necesita y se reutilizan ([`api/dependencies.py`](energy_forecast/api/dependencies.py)). El modelo se
-carga en cada previsión, así que un reentrenamiento se usa sin reiniciar la API.
+ruta los necesita y se reutilizan ([`api/dependencies.py`](energy_forecast/api/dependencies.py)).
+`JoblibModelStore` guarda en memoria el modelo cargado y solo vuelve a leer `model.joblib` cuando el fichero cambia
+(inodo, fecha de modificación y tamaño; `save` lo reemplaza de forma atómica, así que siempre cambian), con un *lock*
+para que varias peticiones simultáneas no lo carguen a la vez. Un reentrenamiento, incluso desde otro proceso, se usa
+sin reiniciar la API, y deserializar el modelo (~170 ms) se paga una vez por modelo y no en cada `/forecast`, `/model`
+o `/metrics` (medido en local: `/model` 2 ms y `/metrics` ~25 ms tras la primera llamada). Cada servicio tiene su
+propio almacén, así que hay hasta tres copias en memoria (~2 MB cada una).
 
 **Errores de la API** ([`api/errors.py`](energy_forecast/api/errors.py)). Todas las respuestas de error tienen el mismo
 cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorResponse` en

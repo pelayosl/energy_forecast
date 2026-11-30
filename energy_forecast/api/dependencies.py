@@ -11,9 +11,10 @@ from typing import Annotated, TypeVar
 
 from fastapi import Depends, Request
 
-from energy_forecast.bootstrap import build_forecast_service, build_query_service
+from energy_forecast.bootstrap import build_forecast_service, build_monitoring_service, build_query_service
 from energy_forecast.config import Settings
 from energy_forecast.services.forecast import ForecastService
+from energy_forecast.services.monitoring import MonitoringService
 from energy_forecast.services.queries import ForecastQueryService
 
 Service = TypeVar("Service")
@@ -39,5 +40,10 @@ def get_query_service(request: Request) -> ForecastQueryService:
     return _built_once(request, "query_service", build_query_service)
 
 
+def get_monitoring_service(request: Request) -> MonitoringService:
+    return _built_once(request, "monitoring_service", build_monitoring_service)
+
+
 ForecastServiceDep = Annotated[ForecastService, Depends(get_forecast_service)]
 QueryServiceDep = Annotated[ForecastQueryService, Depends(get_query_service)]
+MonitoringServiceDep = Annotated[MonitoringService, Depends(get_monitoring_service)]

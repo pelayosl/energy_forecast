@@ -312,3 +312,38 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
   2010 → 422 `insufficient_history` sin llamar a Open-Meteo. Cliente real contra un socket mudo → `ExternalTimeoutError`.
   ~150 líneas de código cambiadas sin tests ni docs; sin dependencias nuevas; `grep` de secretos solo con valores falsos.
 - **PR:** _(la de la fase 1)_
+
+### 2026-11-30 — Paso 2.1: `/metrics` (error en vivo) y caché del modelo
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `code-review`.
+- **Objetivo:** comparar las previsiones guardadas con la demanda real que llega después (MAE / RMSE / MAPE, MAE por
+  hora y MAE en vivo / MAE de test), base del panel de operación y de la señal de deriva del 2.4.
+- **Prompts / proceso:** el usuario preguntó si la fase 2 se hacía de una vez y aceptó tres turnos (2.1 · 2.2 · 2.3+2.4).
+  Plan con el contrato de `/metrics` y dos decisiones (aceptadas: la predicción más reciente por hora, como en
+  `/history`; incluir modelos antiguos y listarlos en `model_versions`). El usuario preguntó qué significaba el coste de
+  `ModelStore.load()` y pidió meter la caché del modelo en este paso. Tests primero (fallaban por no existir) →
+  implementación → uvicorn real → review → correcciones.
+- **Aceptado:** `domain/monitoring.py` (puro): `latest_prediction_per_hour`, regla que salió de `queries.history` y ahora
+  comparten `/history` y `/metrics` (refactor con los tests de `/history` como red de seguridad, en verde), y
+  `live_metrics` sobre `evaluate` / `mae_by_hour`; `best_model_test_mae` pasa de `services/forecast.py` al dominio y lo
+  usan la explicación y `/metrics`; `LiveMetrics`; `MonitoringService.error_metrics(days)` (ventana de `days` × 24 h
+  hasta la última demanda conocida; sin modelo sigue funcionando sin referencia); `GET /metrics?days=1..90` (422 fuera
+  de rango; sin horas verificadas, 200 con `null`). Caché en `JoblibModelStore`: se vuelve a leer `model.joblib` solo si
+  cambian inodo, fecha o tamaño, con *lock*; un reentrenamiento se usa sin reiniciar.
+- **`/code-review` (3 hallazgos):** corregidos 2 — un MAE de test guardado NaN o negativo pasaba `float()` y daba 500 en
+  `/metrics` (y habría roto `/forecast` por la misma validación `ge=0` del resumen): ahora se trata como desconocido;
+  `model_versions` se ordenaba por nombre (`hgb-…` antes que `ridge-…` aunque sea más nuevo): ahora del más antiguo al
+  más reciente (el test que esperaba el orden alfabético se cambió con el comportamiento). **Rechazado (documentado):**
+  la clave de la caché no detecta un fichero reescrito *in situ* con el mismo tamaño dentro de la resolución de la fecha
+  del sistema de ficheros; solo `save` escribe el modelo (de forma atómica), así que se documenta el límite en vez de
+  añadir un *hash* del contenido.
+- **Errores del agente:** al medir la caché con `curl localhost` salían ~210 ms por llamada y parecía no funcionar; era
+  el intento IPv6 de `localhost` en Windows antes de caer a IPv4. Con `127.0.0.1` y el `latency_ms` del log de la API:
+  `/model` 168 ms la primera vez y 2 ms después; `/metrics` 164 ms y ~25 ms. Un `heredoc` añadió líneas LF a
+  `bootstrap.py` (CRLF); se normalizó antes de seguir.
+- **Verificación:** suite rápida 574 passed en 41 s (86 s en el paso 1.4: la caché también acelera los tests que cargan
+  el modelo); cobertura 99 % (`domain/monitoring.py`, `services/monitoring.py`, `model_store.py` 100 %). Prueba real con
+  uvicorn contra `data/energy.db`: antes, `verified_hours: 0`; tras tres `POST /forecast` con orígenes pasados, 72 horas
+  verificadas, MAE en vivo 740 MW frente a 640 MW de test (ratio 1,16), MAE por hora con 24 claves, `days=0` → 422.
+  ~250 líneas de código sin tests; sin dependencias nuevas; `grep` de secretos limpio.
+- **PR:** _(la de la fase 2)_
