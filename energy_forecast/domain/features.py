@@ -141,6 +141,23 @@ def _utc_hour(origin: datetime) -> pd.Timestamp:
     return timestamp
 
 
+def check_history(history: pd.DataFrame, origin: datetime) -> None:
+    """Raises `InsufficientHistoryError` unless `history` covers the `MIN_HISTORY_HOURS` up to `origin`, with
+    demand known at `origin`. Rows after `origin` are ignored. Cheap: services call it before asking for weather.
+    """
+    origin = _utc_hour(origin)
+    times = pd.to_datetime(history[TIME_COLUMN], utc=True)
+    up_to_origin = history[times <= origin]
+    times = times[times <= origin]
+    earliest_needed = origin - pd.Timedelta(hours=MIN_HISTORY_HOURS - 1)
+    known_at_origin = up_to_origin.loc[times == origin, TARGET_COLUMN].notna().any()
+    if up_to_origin.empty or times.min() > earliest_needed or not known_at_origin:
+        raise InsufficientHistoryError(
+            f"Need {MIN_HISTORY_HOURS} h of history from {earliest_needed.isoformat()} "
+            f"up to the origin {origin.isoformat()} (with known demand at the origin)"
+        )
+
+
 def build_inference_frame(
     history: pd.DataFrame, weather_forecast: pd.DataFrame, origin: datetime
 ) -> pd.DataFrame:
@@ -148,21 +165,14 @@ def build_inference_frame(
 
     `history`: observations up to `origin` (later rows are ignored, so the future can never leak in).
     `weather_forecast`: `time_utc` + `WEATHER_COLUMNS` covering the 24 target hours.
-    Raises `InsufficientHistoryError` if `history` does not cover the `MIN_HISTORY_HOURS` up to `origin`
-    (with demand known at `origin`), and `ValidationError` if the weather forecast misses target hours.
+    Raises `InsufficientHistoryError` as `check_history` does, and `ValidationError` if the weather forecast
+    misses target hours.
     """
     origin = _utc_hour(origin)
+    check_history(history, origin)
     history = history.copy()
     history[TIME_COLUMN] = pd.to_datetime(history[TIME_COLUMN], utc=True)
     history = history[history[TIME_COLUMN] <= origin]
-
-    earliest_needed = origin - pd.Timedelta(hours=MIN_HISTORY_HOURS - 1)
-    known_at_origin = history.loc[history[TIME_COLUMN] == origin, TARGET_COLUMN].notna().any()
-    if history.empty or history[TIME_COLUMN].min() > earliest_needed or not known_at_origin:
-        raise InsufficientHistoryError(
-            f"Need {MIN_HISTORY_HOURS} h of history from {earliest_needed.isoformat()} "
-            f"up to the origin {origin.isoformat()} (with known demand at the origin)"
-        )
 
     target_times = pd.date_range(origin + pd.Timedelta(hours=1), periods=HORIZON_HOURS, freq="h")
     weather = weather_forecast.copy()

@@ -1,0 +1,45 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git show*)",
+      "Bash(git branch --show-current)",
+      "Bash(git branch --list*)",
+      "Bash(git branch -a)",
+      "Bash(git branch -vv)",
+      "Bash(git grep*)",
+      "Bash(gh pr view*)",
+      "Bash(gh pr list*)",
+      "Bash(gh pr checks*)",
+      "Bash(gh pr diff*)",
+      "Bash(gh run list*)",
+      "Bash(gh run view*)",
+      "Bash(.venv/Scripts/python.exe -m pytest*)",
+      "Bash(.venv/bin/python -m pytest*)",
+      "Bash(python -m pytest*)",
+      "Bash(pytest*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Edit(./.env)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py=\"$CLAUDE_PROJECT_DIR/.venv/Scripts/python.exe\"; [ -x \"$py\" ] || py=\"$CLAUDE_PROJECT_DIR/.venv/bin/python\"; \"$py\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/fast_tests.py\"",
+            "asyncRewake": true,
+            "timeout": 300,
+            "statusMessage": "Running fast tests"
+          }
+        ]
+      }
+    ]
+  }
+}

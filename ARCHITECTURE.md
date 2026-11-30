@@ -113,12 +113,13 @@ CLI forecast  (P. III: también POST /forecast)
   └─► ForecastService.forecast(origin, explain=True)
         ├─► ModelStore.load()                       primero: sin modelo falla antes de llamar a la red
         ├─► ObservationRepository.last_hours(336)   MIN_HISTORY_HOURS
-        ├─► WeatherForecastClient.next_hours(origin)
+        ├─► check_history(history, origin)          antes de la red: sin histórico, 422 (no un fallo de Open-Meteo)
+        ├─► WeatherForecastClient.next_hours(origin) origen fuera de su ventana → 422 sin petición; timeout → 504
         ├─► build_inference_frame(history, weather)
         ├─► predict_forecast(model, features)       → Forecast
-        ├─► PredictionRepository.save(forecast)
         ├─► summarize_forecast(...)                 → ForecastSummary
-        └─► AIClient.explain(summary)               mock | nvidia; si falla, mock-fallback
+        ├─► AIClient.explain(summary)               mock | nvidia; si falla, mock-fallback
+        └─► PredictionRepository.save(forecast, summary)   una sola vez, tras explicar
 ```
 
 ---
@@ -145,7 +146,7 @@ Las filas con `load_mw` NaN o fuera de rango se guardan (sirven para los lags) p
 ### 4.2 Salida: previsión (`Forecast`)
 
 Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.py). Es la forma de
-`reports/forecast_<origen>.json` y de la respuesta de `/forecast` (P. III).
+`reports/forecast_<origen>.json` y de las respuestas de `POST /forecast` y `GET /forecast/latest`.
 
 | Campo | Tipo | Notas |
 |---|---|---|
@@ -156,6 +157,44 @@ Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.
 | `provider` | `mock` \| `nvidia` \| `mock-fallback` \| null | |
 | `ai_model` | str \| null | `null` con el mock |
 
+**Petición de `/forecast`** (`ForecastRequest` en [`api/schemas.py`](energy_forecast/api/schemas.py)):
+`{"origin": datetime | null, "explain": bool}`, ambos opcionales (sin cuerpo = valores por defecto). Mismas
+reglas que el CLI: `origin` sin zona horaria es UTC, se convierte a UTC y debe caer en punto en UTC; `null` = última
+hora con demanda en la BD. Campos desconocidos → 422 (una errata como `explian` no se ignora en silencio).
+`/health` responde `{status, version, ts}` sin tocar BD, modelo ni IA (las comprobaciones llegan en el paso 2.3).
+
+**Endpoints de lectura** ([`services/queries.py`](energy_forecast/services/queries.py), `ForecastQueryService`):
+no escriben ni llaman a servicios externos, así que siguen funcionando con Open-Meteo o el proveedor de IA caídos.
+
+| Endpoint | Respuesta | Errores |
+|---|---|---|
+| `GET /forecast/latest` | `Forecast` de la última ejecución guardada, con la explicación que se le dio | 404 `not_found` si aún no hay ninguna |
+| `GET /history?start&end` | `History`: `{start, end, hours: [{time_utc, load_mw, predicted_mw}]}` | 422 si `start > end` o la ventana supera 31 días |
+| `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
+
+**`POST /explain`** (`ExplainRequest` / `ExplainResponse`): `{"origin": datetime | null}` (sin cuerpo = la última
+previsión guardada) → `{origin, explanation, provider, ai_model}`. Explica una previsión **ya guardada** (nunca
+números enviados por el cliente, para que el LLM no «explique» datos inventados) a partir del `ForecastSummary`
+guardado con ella, y sustituye la explicación guardada. Así no llama a Open-Meteo ni carga el modelo: el texto
+cita las mismas cifras (temperatura, MAE del modelo que la hizo) que se usaron al predecir, y sirve para previsiones
+antiguas. A diferencia de `/forecast`, **no hay *fallback* al mock**: un fallo del proveedor es 502 `upstream_error`
+(504 si es *timeout*) y la explicación anterior se conserva, para que el fallo se vea en la demo. 404 `not_found` si
+no hay previsión para ese origen; 409 `summary_not_stored` si se guardó antes de que existieran los resúmenes (basta
+un `POST /forecast` nuevo). Dos `/explain` simultáneos sobre la misma previsión: gana el último (aceptado; no hay
+bloqueo).
+
+En `/history`, `end` por defecto es la última hora con demanda conocida y `start`, una semana antes; las fechas sin
+zona son UTC (igual que `origin`). Cada hora lleva la demanda real (o `null`) y la predicción **más reciente** para
+ella (`null` si no hay): si varias ejecuciones predijeron la misma hora, gana la de origen más reciente (menor
+antelación) y, a igual origen, la guardada la última. Salen todas las horas observadas (aunque su demanda sea `null`)
+y las horas futuras que solo tienen predicción.
+
+**Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log`. Con `--factory` importar
+el módulo no tiene efectos (no lee `.env` ni configura logs) y una configuración inválida para el proceso al
+arrancar. Los servicios se construyen con `bootstrap` desde los `Settings` de `create_app` la primera vez que una
+ruta los necesita y se reutilizan ([`api/dependencies.py`](energy_forecast/api/dependencies.py)). El modelo se
+carga en cada previsión, así que un reentrenamiento se usa sin reiniciar la API.
+
 **Errores de la API** ([`api/errors.py`](energy_forecast/api/errors.py)). Todas las respuestas de error tienen el mismo
 cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorResponse` en
 [`api/schemas.py`](energy_forecast/api/schemas.py)). Los clientes deciden por `code`, no por el texto de `message`.
@@ -165,9 +204,21 @@ cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorRes
 | Petición inválida (validación de FastAPI/Pydantic, JSON mal formado) | 422 | `validation_error` | Campos y motivo (máx. 3) |
 | `ValidationError` / `SchemaError` | 422 | `validation_error` | Mensaje de la excepción |
 | `InsufficientHistoryError` | 422 | `insufficient_history` | Mensaje de la excepción |
+| `OriginOutOfRangeError` (subclase de `ValidationError`): origen fuera de la ventana que sirve Open-Meteo | 422 | `origin_out_of_range` | Mensaje con la ventana válida |
 | `ModelNotFoundError` | 503 | `model_unavailable` | Texto fijo |
 | `ExternalServiceError` (Open-Meteo, NVIDIA) | 502 | `upstream_error` | Texto fijo |
-| `ExternalTimeoutError` (subclase de la anterior; los clientes la lanzan desde el paso 1.4) | 504 | `upstream_timeout` | Texto fijo |
+| `ExternalTimeoutError` (subclase de la anterior): Open-Meteo o NVIDIA sin respuesta a tiempo | 504 | `upstream_timeout` | Texto fijo |
+
+**Fallos de dependencias externas** (paso 1.4). Open-Meteo sirve previsiones para horas de hoy − 93 días a
+hoy + 15 días (comprobado el 2026-11-30); el cliente pide solo de hoy − 92 a hoy + 14 (un día de margen a cada lado,
+porque la ventana de Open-Meteo se mueve cuando actualiza) y, fuera de ella, lanza `OriginOutOfRangeError` sin hacer la
+petición. Si aun así Open-Meteo responde 400 «out of allowed range», se traduce al mismo error. Es un 422 porque lo
+arregla quien llama (otro origen, o actualizar el dataset si el último dato es tan antiguo). El servicio comprueba el
+histórico antes de pedir el tiempo, así que un origen sin histórico da `insufficient_history` y no se llama a la red.
+Con los reintentos de urllib3 montados, un *read timeout* llega como `requests.ConnectionError` que envuelve
+`MaxRetryError(ReadTimeoutError)`, no como `requests.Timeout`: el cliente mira la causa para dar 504. El cliente de
+NVIDIA reconoce el `InferenceTimeoutError` de `huggingface_hub` (subclase de `TimeoutError`). El *timeout* de
+Open-Meteo (10 s) es por intento: con 3 reintentos y *backoff*, una petición puede tardar ~45 s antes del 504.
 | `AppError` de la propia API (404, 401, 409…) | el suyo | el suyo | el suyo |
 | Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
 | Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
@@ -214,12 +265,20 @@ infraestructura.
 | Tabla | Columnas | Escribe | Lee |
 |---|---|---|---|
 | `observations` | `time_utc` (PK), `load_mw` (nullable), variables meteo, indicadores | Ingesta | Entrenamiento, previsión, monitorización, `/history` |
-| `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history` |
+| `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history`, `/forecast/latest` |
+| `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción); `/explain` sustituye la explicación | `/forecast/latest` |
+| `forecast_summaries` | `run_id` (PK), `summary` (JSON de `ForecastSummary`, horas locales con su desfase) | Previsión (siempre, también con `explain=false`) | `/explain` |
 | `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Los CLIs | `/pipeline/status` |
+
+Cada previsión **añade** filas: nada se sobrescribe, porque la monitorización compara después cada predicción con
+la demanda real. `forecasts` y `forecast_summaries` llegaron en el P. III: `init_schema` crea las tablas que falten
+(no añade columnas, por eso el resumen va en su propia tabla), así que una BD anterior las recibe sin migración y sus
+ejecuciones antiguas se leen igual (sin explicación ni resumen).
 
 ### 4.6 Configuración (`.env`)
 
 `DATASET_PATH`, `DATABASE_URL`, `MODEL_PATH`, `REPORTS_DIR`, `AI_PROVIDER` (`mock` por defecto | `nvidia`),
+`AI_MOCK_MODE` (`ok` por defecto | `down` | `timeout`; solo con el mock: provoca los fallos del proveedor sin red),
 `NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`. Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
 configuración es inválida (exit code `2`).
 
@@ -231,7 +290,7 @@ configuración es inválida (exit code `2`).
 energy_forecast/       # raíz del repositorio
   energy_forecast/
     domain/            # schema, models, errors, validator, features, modeling, evaluation, predictor, summary
-    services/          # ingestion, training, forecast, monitoring (P. III)
+    services/          # ingestion, training, forecast, queries (lecturas de la API), monitoring (P. III)
     infrastructure/    # dataset_source, db, repositories, weather_client, ai_client, model_store
     cli/               # ingest, train, forecast, pipeline
     api/               # FastAPI: app, errors, middleware, dependencies, schemas, routers (P. III)

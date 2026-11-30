@@ -26,6 +26,7 @@ from energy_forecast.infrastructure.repositories import (
     RUN_FINAL_STATUSES,
     RUN_KINDS,
     RUN_STATUS_RUNNING,
+    SavedForecast,
 )
 
 
@@ -86,20 +87,52 @@ class InMemoryObservationRepository:
 
 
 class InMemoryPredictionRepository:
-    """`PredictionRepository` that stores the `Forecast`s in a list (`run_id`s `prediction-1`, `prediction-2`, …)."""
+    """`PredictionRepository` that stores the `Forecast`s in a list (`run_id`s `prediction-1`, `prediction-2`, …).
+
+    `saved` holds each run as it is now (with its explanation once saved); `created_at` grows with each save, so
+    "most recent" means "saved last", as in SQL.
+    """
 
     def __init__(self) -> None:
         self.saved: list[Forecast] = []
+        self.summaries: list[ForecastSummary | None] = []
+        self._created_at: list[pd.Timestamp] = []
 
-    def save(self, forecast: Forecast) -> str:
+    def save(self, forecast: Forecast, summary: ForecastSummary | None = None) -> str:
         self.saved.append(forecast)
+        self.summaries.append(summary)
+        self._created_at.append(pd.Timestamp("2026-01-01", tz="UTC") + pd.Timedelta(seconds=len(self.saved)))
         return f"prediction-{len(self.saved)}"
+
+    def save_explanation(self, run_id: str, explanation: str, provider: str, ai_model: str | None) -> None:
+        index = self._index(run_id)
+        self.saved[index] = self.saved[index].model_copy(
+            update={"explanation": explanation, "provider": provider, "ai_model": ai_model}
+        )
+
+    def latest(self) -> Forecast | None:
+        return self.saved[-1] if self.saved else None
+
+    def latest_run(self, origin: datetime | None = None) -> SavedForecast | None:
+        for number in range(len(self.saved), 0, -1):
+            forecast = self.saved[number - 1]
+            if origin is None or _as_utc(forecast.origin) == _as_utc(origin):
+                return SavedForecast(
+                    run_id=f"prediction-{number}", forecast=forecast, summary=self.summaries[number - 1]
+                )
+        return None
+
+    def _index(self, run_id: str) -> int:
+        number = run_id.removeprefix("prediction-")
+        if not number.isdigit() or not 1 <= int(number) <= len(self.saved):
+            raise ValueError(f"Unknown run_id '{run_id}'")
+        return int(number) - 1
 
     def between(self, start: datetime, end: datetime) -> pd.DataFrame:
         rows = [
             {
                 "run_id": f"prediction-{number}",
-                "created_at": pd.Timestamp.now(tz="UTC"),
+                "created_at": self._created_at[number - 1],
                 "origin": _as_utc(forecast.origin),
                 "target_time_utc": _as_utc(prediction.time_utc),
                 "predicted_mw": prediction.predicted_mw,

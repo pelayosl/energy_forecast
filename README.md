@@ -186,6 +186,16 @@ Con `AI_PROVIDER=nvidia` y sin clave, la configuración es inválida y los CLIs 
 la previsión no falla: se registra el error en el log y se usa la explicación del mock con `provider: "mock-fallback"`.
 Con `forecast --no-explain` no se llama al proveedor.
 
+**Demo de fallo controlado (sin red ni claves).** `AI_MOCK_MODE` hace fallar al mock como fallaría el proveedor real:
+
+```bash
+AI_MOCK_MODE=down uvicorn energy_forecast.api.app:create_app --factory --no-access-log      # o timeout
+curl -X POST localhost:8000/forecast   # 200, "provider": "mock-fallback": la previsión no cae
+curl -X POST localhost:8000/explain    # 502 upstream_error (504 upstream_timeout con timeout) + request_id
+```
+
+El log de la API tiene la causa real en la línea `event=error ... request_id=<el de la respuesta>`.
+
 ## Instalación
 
 ```bash
@@ -347,7 +357,7 @@ corto cuando la demanda sube deprisa.
 
 ## Qué se ampliará en el Proyecto III
 
-API FastAPI (`uvicorn energy_forecast.api.app:app`), dashboard, monitorización y despliegue.
+API FastAPI (`uvicorn energy_forecast.api.app:create_app --factory --no-access-log`), dashboard, monitorización y despliegue.
 
 Posibles mejoras del modelo, a partir de las limitaciones anteriores:
 

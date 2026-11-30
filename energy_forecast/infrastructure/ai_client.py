@@ -6,12 +6,12 @@ in the `ForecastSummary`: the clients only write them up.
 
 import re
 from datetime import datetime
-from typing import Protocol
+from typing import Protocol, get_args
 
 from huggingface_hub import InferenceClient
 
-from energy_forecast.config import Settings
-from energy_forecast.domain.errors import ExternalServiceError
+from energy_forecast.config import AIMockMode, Settings
+from energy_forecast.domain.errors import ExternalServiceError, ExternalTimeoutError
 from energy_forecast.domain.models import ForecastSummary
 
 NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
@@ -53,12 +53,26 @@ def _number(value: float, decimals: int = 1) -> str:
 
 
 class MockClient:
-    """Deterministic client without network: fills an English template with the summary. Default in tests and CI."""
+    """Deterministic client without network: fills an English template with the summary. Default in tests and CI.
+
+    `mode` (`AI_MOCK_MODE`) provokes the failures of a real provider without network or keys (course E2E II B2):
+    `down` raises `ExternalServiceError` (502 in `/explain`), `timeout` raises `ExternalTimeoutError` at once (504),
+    without waiting. `/forecast` falls back to a healthy mock either way.
+    """
     name = "mock"
     model = None
 
+    def __init__(self, mode: AIMockMode = "ok") -> None:
+        if mode not in get_args(AIMockMode):
+            raise ValueError(f"Unknown mock mode '{mode}': use one of {get_args(AIMockMode)}")
+        self._mode = mode
+
     def explain(self, summary: ForecastSummary) -> str:
         """The same summary always produces the same text; every figure comes from the summary."""
+        if self._mode == "down":
+            raise ExternalServiceError("Mock AI provider is down (AI_MOCK_MODE=down)")
+        if self._mode == "timeout":
+            raise ExternalTimeoutError("Mock AI provider did not answer in time (AI_MOCK_MODE=timeout)")
         sentences = [
             f"From {_when(summary.period_start_local)} to {_when(summary.period_end_local)}, the average demand "
             f"is forecast at {_mw(summary.mean_mw)}.",
@@ -92,8 +106,8 @@ class NvidiaClient:
     The endpoint is OpenAI-compatible, so the course's `InferenceClient` works with `base_url`.
     Nemotron is a reasoning model: reasoning is disabled (`enable_thinking=False`). With it enabled, a manual
     test spent 196 of the 200 tokens reasoning and returned a cut-off answer.
-    Any provider failure (network, timeout, 4xx/5xx, empty or cut-off answer) raises `ExternalServiceError`,
-    so the forecast service can fall back to the mock.
+    Any provider failure (network, 4xx/5xx, empty or cut-off answer) raises `ExternalServiceError`, and a timeout
+    its subclass `ExternalTimeoutError`, so the forecast service can fall back to the mock.
     """
     name = "nvidia"
 
@@ -105,6 +119,7 @@ class NvidiaClient:
         inference_client: InferenceClient | None = None,
     ) -> None:
         self.model = model
+        self._timeout_s = timeout_s
         # Injectable so tests can replace the HTTP client with a fake
         self._client = inference_client or InferenceClient(base_url=NVIDIA_BASE_URL, api_key=api_key, timeout=timeout_s)
 
@@ -122,6 +137,10 @@ class NvidiaClient:
                 extra_body={"chat_template_kwargs": {"enable_thinking": False}},
             )
         except Exception as exc:  # network errors, timeouts and HTTP errors of `huggingface_hub`
+            if _is_timeout(exc):
+                raise ExternalTimeoutError(
+                    f"NVIDIA API did not answer within {self._timeout_s:g} s ({type(exc).__name__}): {exc}"
+                ) from exc
             # HTTP errors carry the response: its status (401 invalid key, 429 rate limit…) says more than the text
             status = getattr(getattr(exc, "response", None), "status_code", None)
             detail = f"HTTP {status}, " if status else ""
@@ -138,10 +157,23 @@ class NvidiaClient:
         return text
 
 
+def _is_timeout(exc: BaseException) -> bool:
+    """`huggingface_hub` raises `InferenceTimeoutError`, a builtin `TimeoutError`; it is also searched in the
+    exception's causes in case a library wraps it."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, TimeoutError):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def get_client(settings: Settings) -> AIClient:
-    """Returns the client for `AI_PROVIDER`: `mock` (by default) or `nvidia` (D13)."""
+    """Returns the client for `AI_PROVIDER`: `mock` (by default, with `AI_MOCK_MODE`) or `nvidia` (D13)."""
     if settings.ai_provider == "mock":
-        return MockClient()
+        return MockClient(settings.ai_mock_mode)
     if settings.ai_provider == "nvidia":
         return NvidiaClient(settings.nvidia_api_key.get_secret_value(), settings.nvidia_model)
     raise ValueError(f"Unsupported AI provider '{settings.ai_provider}': use 'mock' or 'nvidia'")

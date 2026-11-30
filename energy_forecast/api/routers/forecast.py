@@ -1,27 +1,47 @@
-"""`POST /forecast`: previsión de 24 h (mismo `ForecastService` que el CLI)."""
+"""`POST /forecast`: 24 h forecast (the same `ForecastService` as the CLI); `GET /forecast/latest`: the last one."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 
-from energy_forecast.api.dependencies import get_forecast_service
+from energy_forecast.api.dependencies import ForecastServiceDep, QueryServiceDep
+from energy_forecast.api.errors import AppError
 from energy_forecast.api.schemas import ErrorResponse, ForecastRequest
 from energy_forecast.domain.models import Forecast
-from energy_forecast.services.forecast import ForecastService
 
-router = APIRouter(tags=["forecast"])
+router = APIRouter(prefix="/forecast", tags=["forecast"])
+
+ERROR_RESPONSES = {
+    422: {"model": ErrorResponse,
+          "description": "Invalid request, not enough history before the origin, or an origin outside the window "
+                         "Open-Meteo serves (`origin_out_of_range`)"},
+    500: {"model": ErrorResponse, "description": "Unexpected error"},
+    502: {"model": ErrorResponse, "description": "The weather forecast service failed"},
+    503: {"model": ErrorResponse, "description": "No trained model"},
+    504: {"model": ErrorResponse, "description": "An external service did not answer in time"},
+}
 
 
-@router.post(
-    "/forecast",
-    response_model=Forecast,
-    responses={422: {"model": ErrorResponse}, 502: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+@router.post("", responses=ERROR_RESPONSES)
+def forecast(service: ForecastServiceDep, request: ForecastRequest | None = None) -> Forecast:
+    """Predicts the 24 hours after `origin`, explains them and stores both; an empty body means the defaults.
+
+    No logic here: domain errors are translated by the handlers in `api/errors.py`. A failing AI provider never
+    fails the request: the response says `provider: "mock-fallback"`.
+    """
+    request = request or ForecastRequest()
+    return service.forecast(request.origin, request.explain)
+
+
+@router.get(
+    "/latest",
+    responses={404: {"model": ErrorResponse, "description": "No forecast stored yet"},
+               500: {"model": ErrorResponse, "description": "Unexpected error"}},
 )
-def forecast(
-    request: ForecastRequest, service: ForecastService = Depends(get_forecast_service)
-) -> Forecast:
-    """Valida la petición y devuelve el `Forecast` del servicio tal cual (es el contrato de salida)."""
-    # TODO: `return service.forecast(request.origin, request.explain)`.
-    # TODO: la ruta no contiene lógica: los errores de dominio los traducen los manejadores de `app.py`.
-    raise NotImplementedError
+def latest_forecast(service: QueryServiceDep) -> Forecast:
+    """The last stored forecast with the explanation it was given; no recompute, no external calls.
 
-
-# TODO (P. III): `GET /history`, `POST /explain`, `GET /metrics` (MonitoringService) y `GET /pipeline/status`.
+    What the dashboard shows by default: cheap, and it keeps working when Open-Meteo or the AI provider are down.
+    """
+    forecast = service.latest_forecast()
+    if forecast is None:
+        raise AppError(404, "not_found", "No forecast has been stored yet: run POST /forecast or the pipeline")
+    return forecast

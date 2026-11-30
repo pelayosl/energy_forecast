@@ -17,8 +17,11 @@ from energy_forecast.api.schemas import ErrorDetail, ErrorResponse
 from energy_forecast.domain.errors import (
     ExternalServiceError,
     ExternalTimeoutError,
+    ForecastNotFoundError,
     InsufficientHistoryError,
     ModelNotFoundError,
+    OriginOutOfRangeError,
+    SummaryNotStoredError,
     ValidationError,
 )
 from energy_forecast.logging_config import get_logger
@@ -51,10 +54,13 @@ class _DomainErrorMapping:
 
 
 # Starlette picks the handler of the closest class in the exception's MRO, so subclasses
-# (`SchemaError`, `ExternalTimeoutError`) inherit their parent's mapping unless listed themselves.
+# (`SchemaError`) inherit their parent's mapping unless listed themselves.
 DOMAIN_ERRORS: dict[type[Exception], _DomainErrorMapping] = {
     ValidationError: _DomainErrorMapping(422, "validation_error", None),
+    OriginOutOfRangeError: _DomainErrorMapping(422, "origin_out_of_range", None),
     InsufficientHistoryError: _DomainErrorMapping(422, "insufficient_history", None),
+    ForecastNotFoundError: _DomainErrorMapping(404, "not_found", None),
+    SummaryNotStoredError: _DomainErrorMapping(409, "summary_not_stored", None),
     ModelNotFoundError: _DomainErrorMapping(503, "model_unavailable", "No trained model is available"),
     ExternalServiceError: _DomainErrorMapping(502, "upstream_error", "An external service failed"),
     ExternalTimeoutError: _DomainErrorMapping(504, "upstream_timeout", "An external service did not answer in time"),

@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 PROJECT_DIR = Path(__file__).parents[1]
 SQLITE_PREFIX = "sqlite:///"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"  # D13
+AIMockMode = Literal["ok", "down", "timeout"]
 
 
 class Settings(BaseSettings):
@@ -24,6 +25,8 @@ class Settings(BaseSettings):
     model_path: Path = Path("models/model.joblib")
     reports_dir: Path = Path("reports")
     ai_provider: Literal["mock", "nvidia"] = "mock"
+    # Only with the mock provider: `down` / `timeout` make it fail, to demo and test the failure paths without network
+    ai_mock_mode: AIMockMode = "ok"
     # `SecretStr`: the key is shown as '**********' in reprs, logs and errors; `.get_secret_value()` reads it
     nvidia_api_key: SecretStr | None = None
     nvidia_model: str = DEFAULT_NVIDIA_MODEL

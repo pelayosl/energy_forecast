@@ -9,7 +9,7 @@ from energy_forecast import bootstrap
 from energy_forecast.cli import EXIT_FAILURE, EXIT_INPUT_ERROR, EXIT_OK
 from energy_forecast.cli import forecast, ingest, train
 from energy_forecast.config import load_settings
-from energy_forecast.domain.errors import ExternalServiceError
+from energy_forecast.domain.errors import ExternalServiceError, OriginOutOfRangeError
 from energy_forecast.domain.schema import HORIZON_HOURS
 from energy_forecast.infrastructure.db import create_db_engine
 from energy_forecast.infrastructure.repositories import SqlObservationRepository, SqlPredictionRepository
@@ -245,6 +245,14 @@ def test_forecast_weather_service_down_returns_exit_1(trained, monkeypatch):
     monkeypatch.setattr(bootstrap, "OpenMeteoForecastClient", lambda: down)
 
     assert forecast.main([]) == EXIT_FAILURE
+
+
+def test_forecast_origin_outside_the_weather_window_returns_exit_2(trained, monkeypatch):
+    """E.g. a database whose last observation is older than Open-Meteo's window: the user must update the data."""
+    out_of_range = FakeWeatherForecastClient(error=OriginOutOfRangeError("Open-Meteo only serves ..."))
+    monkeypatch.setattr(bootstrap, "OpenMeteoForecastClient", lambda: out_of_range)
+
+    assert forecast.main([]) == EXIT_INPUT_ERROR
 
 
 def test_forecast_unexpected_error_returns_exit_1(cli_env, monkeypatch):

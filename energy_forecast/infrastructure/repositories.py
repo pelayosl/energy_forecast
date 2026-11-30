@@ -1,15 +1,17 @@
 """Own persistence repositories: observations, predictions and pipeline runs."""
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 import pandas as pd
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import Table, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Engine
 
-from energy_forecast.domain.models import Forecast
+from energy_forecast.domain.models import Forecast, ForecastSummary, HourlyPrediction
 from energy_forecast.domain.schema import (
     FLAG_COLUMNS,
     LOCAL_TIMEZONE,
@@ -18,7 +20,10 @@ from energy_forecast.domain.schema import (
     TIME_COLUMN,
     WEATHER_COLUMNS,
 )
-from energy_forecast.infrastructure.db import observations, pipeline_runs, predictions
+from energy_forecast.infrastructure.db import forecast_summaries, forecasts, observations, pipeline_runs, predictions
+from energy_forecast.logging_config import get_logger
+
+logger = get_logger("repositories")
 
 STORED_OBSERVATION_COLUMNS = [TIME_COLUMN, TARGET_COLUMN, *WEATHER_COLUMNS, *FLAG_COLUMNS]
 PREDICTION_COLUMNS = ["run_id", "created_at", "origin", "target_time_utc", "predicted_mw", "model_version"]
@@ -45,11 +50,29 @@ class ObservationRepository(Protocol):
 
 class PredictionRepository(Protocol):
     """Issued forecasts, for history and monitoring."""
-    def save(self, forecast: Forecast) -> str:
-        """Saves the 24 predictions; returns the `run_id`."""
+    def save(self, forecast: Forecast, summary: ForecastSummary | None = None) -> str:
+        """Saves the 24 predictions, their explanation and the summary it is written from; returns the `run_id`."""
 
     def between(self, start: datetime, end: datetime) -> pd.DataFrame:
         """Predictions whose `target_time_utc` falls between `start` and `end` (both inclusive)."""
+
+    def save_explanation(self, run_id: str, explanation: str, provider: str, ai_model: str | None) -> None:
+        """Stores (or replaces) the explanation of a saved run; `ValueError` if the run does not exist."""
+
+    def latest(self) -> Forecast | None:
+        """The most recently saved run, with its explanation if it has one; `None` if there are no runs."""
+
+    def latest_run(self, origin: datetime | None = None) -> "SavedForecast | None":
+        """Like `latest`, plus its `run_id`; with `origin`, the most recent run of that origin."""
+
+
+@dataclass(frozen=True)
+class SavedForecast:
+    """A stored run: its `run_id` (to update its explanation), the forecast as stored and its summary
+    (`None` for runs saved before summaries were stored)."""
+    run_id: str
+    forecast: Forecast
+    summary: ForecastSummary | None = None
 
 
 class PipelineRunRepository(Protocol):
@@ -157,23 +180,105 @@ class SqlPredictionRepository:
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
 
-    def save(self, forecast: Forecast) -> str:
+    def save(self, forecast: Forecast, summary: ForecastSummary | None = None) -> str:
+        """`created_at` is strictly increasing, so "the latest run" is never a tie (the Windows clock of
+        Python 3.12 ticks every ~16 ms, and two quick saves could otherwise get the same timestamp)."""
         run_id = uuid.uuid4().hex
-        created_at = _to_db_time(_now_utc())
-        records = [
-            {
-                "run_id": run_id,
-                "target_time_utc": _to_db_time(prediction.time_utc),
-                "created_at": created_at,
-                "origin": _to_db_time(forecast.origin),
-                "predicted_mw": prediction.predicted_mw,
-                "model_version": forecast.model_version,
-            }
-            for prediction in forecast.predictions
-        ]
-        with self._engine.begin() as connection:
-            connection.execute(predictions.insert(), records)
+        with self._engine.begin() as connection:  # one transaction: never predictions without their run
+            previous = connection.execute(select(func.max(predictions.c.created_at))).scalar_one()
+            created_at = _to_db_time(_now_utc())
+            if previous is not None and created_at <= previous:
+                created_at = previous + timedelta(microseconds=1)
+            connection.execute(predictions.insert(), [
+                {
+                    "run_id": run_id,
+                    "target_time_utc": _to_db_time(prediction.time_utc),
+                    "created_at": created_at,
+                    "origin": _to_db_time(forecast.origin),
+                    "predicted_mw": prediction.predicted_mw,
+                    "model_version": forecast.model_version,
+                }
+                for prediction in forecast.predictions
+            ])
+            connection.execute(forecasts.insert().values(
+                run_id=run_id,
+                origin=_to_db_time(forecast.origin),
+                created_at=created_at,
+                model_version=forecast.model_version,
+                explanation=forecast.explanation,
+                provider=forecast.provider,
+                ai_model=forecast.ai_model,
+            ))
+            if summary is not None:
+                connection.execute(forecast_summaries.insert().values(
+                    run_id=run_id, summary=summary.model_dump_json()
+                ))
         return run_id
+
+    def save_explanation(self, run_id: str, explanation: str, provider: str, ai_model: str | None) -> None:
+        text = {"explanation": explanation, "provider": provider, "ai_model": ai_model}
+        with self._engine.begin() as connection:
+            updated = connection.execute(update(forecasts).where(forecasts.c.run_id == run_id).values(**text))
+            if updated.rowcount:
+                return
+            # A run saved before the `forecasts` table existed: create its row from the predictions
+            first = connection.execute(
+                select(predictions.c.origin, predictions.c.created_at, predictions.c.model_version)
+                .where(predictions.c.run_id == run_id)
+                .limit(1)
+            ).first()
+            if first is None:
+                raise ValueError(f"Unknown run_id '{run_id}'")
+            connection.execute(forecasts.insert().values(run_id=run_id, **first._asdict(), **text))
+
+    def latest(self) -> Forecast | None:
+        saved = self.latest_run()
+        return None if saved is None else saved.forecast
+
+    def latest_run(self, origin: datetime | None = None) -> SavedForecast | None:
+        """The run is taken from `predictions`, so runs saved before the `forecasts` table existed are found too."""
+        latest = select(predictions.c.run_id)
+        if origin is not None:
+            latest = latest.where(predictions.c.origin == _to_db_time(origin))
+        latest = latest.order_by(predictions.c.created_at.desc(), predictions.c.run_id.desc()).limit(1)
+        statement = (
+            select(predictions, forecasts.c.explanation, forecasts.c.provider, forecasts.c.ai_model,
+                   forecast_summaries.c.summary)
+            .outerjoin(forecasts, forecasts.c.run_id == predictions.c.run_id)
+            .outerjoin(forecast_summaries, forecast_summaries.c.run_id == predictions.c.run_id)
+            .where(predictions.c.run_id == latest.scalar_subquery())
+            .order_by(predictions.c.target_time_utc)
+        )
+        with self._engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
+        if not rows:
+            return None
+        first = rows[0]
+        forecast = Forecast(
+            origin=_from_db_time(first["origin"]),
+            predictions=tuple(
+                HourlyPrediction(time_utc=_from_db_time(row["target_time_utc"]), predicted_mw=row["predicted_mw"])
+                for row in rows
+            ),
+            model_version=first["model_version"],
+            explanation=first["explanation"],
+            provider=first["provider"],
+            ai_model=first["ai_model"],
+        )
+        return SavedForecast(run_id=first["run_id"], forecast=forecast, summary=self._read_summary(first))
+
+    @staticmethod
+    def _read_summary(row) -> ForecastSummary | None:
+        """A summary stored with an older shape of `ForecastSummary` is read as missing (`/explain` then answers
+        409), so a contract change never breaks reading the forecast itself (`/forecast/latest`)."""
+        if row["summary"] is None:
+            return None
+        try:
+            return ForecastSummary.model_validate_json(row["summary"])
+        except PydanticValidationError as exc:
+            logger.warning("Stored summary of run %s no longer matches ForecastSummary (%d errors): ignored",
+                           row["run_id"], exc.error_count())
+            return None
 
     def between(self, start: datetime, end: datetime) -> pd.DataFrame:
         """Used by monitoring (Project III) and `/history`. Datetimes are returned as tz-aware UTC."""

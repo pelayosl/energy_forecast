@@ -40,7 +40,7 @@ Criterio general: ninguna salida de la IA se aceptó sin revisarla y ejecutar lo
 ## Proyecto III — registro por tarea
 
 El Proyecto III se desarrolla con un agente de código (Claude Code) siguiendo el protocolo de
-[`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) §6: una rama y una PR por paso del plan, tests primero, revisión del diff y
+[`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) §6: una rama y una PR por fase (hasta el paso 1.1, una por paso), un commit o varios por paso, tests primero, revisión del diff y
 una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto del agente está en
 [`AGENTS.md`](AGENTS.md) / [`CLAUDE.md`](CLAUDE.md) y su configuración en `.claude/`.
 
@@ -155,3 +155,160 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
 - **Verificación:** `pytest -q` 387 passed / 3 skipped; suite rápida con cobertura 96,6 % (`api/errors.py` 100 %);
   ~260 líneas cambiadas sin contar tests; `grep` de secretos solo con valores falsos de tests; sin dependencias nuevas.
 - **PR:** _(la completa el usuario)_
+
+### 2026-11-29 — Cambio de protocolo: una rama y una PR por fase
+
+- **Decisión del usuario:** al ser un único desarrollador, las PR por paso solo añadían esperas para fusionar. Desde el
+  paso 1.2 hay una rama por fase (`phase1/api-core`) y una PR al final de la fase; cada paso sigue cerrándose con sus
+  comprobaciones, su entrada aquí y su plan de commits, así que el historial conserva una unidad revisable por paso.
+- **Cambiado:** `DEVELOPMENT_PLAN.md` §6, skills `step-start` / `step-finish` y la memoria del agente.
+
+### 2026-11-29 — Paso 1.2: `/health`, `/forecast` y dependencias
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `fastapi`, `code-review`.
+- **Objetivo:** exponer la previsión por HTTP con el mismo `ForecastService` que el CLI y la configuración validada al
+  arrancar.
+- **Prompts / proceso:** plan → el usuario pidió justificar los cambios de contrato y de diseño antes de aprobarlo →
+  tests primero (17 de 18 fallaban con 404) → implementación → prueba real con uvicorn → review.
+- **Aceptado:** `ForecastRequest` con las reglas del CLI (sin zona = UTC, en punto en UTC, campos desconocidos → 422,
+  cuerpo opcional); `HealthResponse` con `version`; ajustes en `app.state` y servicio construido con `bootstrap` la
+  primera vez que se usa (con *lock*), en lugar del `lru_cache` de módulo que decía el plan, para que los `Settings` de
+  `create_app` sean los únicos y crear la app no abra `data/energy.db`; arranque con
+  `uvicorn energy_forecast.api.app:create_app --factory --no-access-log` en lugar de `app = create_app()` a nivel de
+  módulo, para que importar el módulo (los tests) no lea `.env` ni configure logs. Plan (1.2 y 5.1) y README
+  actualizados. Rutas `def` (servicio y SQLite bloqueantes) y tipos de retorno en vez de `response_model`, según la
+  skill de FastAPI; `responses` documenta 422/500/502/503/504 con `ErrorResponse`.
+- **`/code-review` (5 hallazgos):** corregidos 2 — un `origin` fuera del rango de pandas (año 3000) o que desborda al
+  pasar a UTC (año 1) daba 500; ahora 422 (años 2000–2100) — y un docstring en español. **Pospuesto al 1.4:** el
+  servicio pide el tiempo a Open-Meteo antes de comprobar el histórico, y un origen anterior a la ventana de Open-Meteo
+  (~3 meses) da 502 en vez de 422 (anotado en la fila 1.4 del plan). **Rechazados:** «el 504 documentado nunca
+  ocurre» (lo hace el 1.4, como en el 1.1); «si construir el servicio falla, se reintenta en cada petición sin log»
+  (reintentar es lo deseable si la BD vuelve, y el middleware ya registra la excepción con traza y `request_id`).
+- **Errores del agente:** en el plan dije que cargar el modelo en cada previsión costaba «unos ms»; medido en local
+  son ~160–190 ms de ~1,2 s (el resto es sobre todo Open-Meteo), y además repite los `InconsistentVersionWarning` de
+  sklearn (modelo entrenado con 1.9.0, venv con 1.9.1: basta reentrenar). Se mantiene la carga por petición para que un
+  reentrenamiento se use sin reiniciar; una caché por fecha de modificación del fichero queda como mejora. Mi ejemplo
+  de `origin` mal formado (`10:30+05:30`) sí era una hora en punto en UTC; se repitió la prueba con `19:30Z`. Una nota
+  escrita con `python -c` entre comillas dobles perdió el texto entre acentos graves (sustitución de comandos de bash);
+  se corrigió desde un script.
+- **Verificación:** `pytest -q` 408 passed (ya ningún test omitido; `tests/api/test_api.py` reescrito); cobertura de
+  `api/` ≥ 94 % por fichero; uvicorn local contra `data/energy.db` y `model.joblib` reales: `/health` 200,
+  `POST /forecast` 200 con 24 predicciones y `provider: mock` (`AI_PROVIDER=mock` en el entorno), `X-Request-ID`
+  entrante reutilizado en el log, 422 para origen no en punto y para `explian`; OpenAPI con ambas rutas. Sin
+  dependencias nuevas; `grep` de secretos solo con valores falsos de tests.
+- **PR:** _(la de la fase 1, la abre el usuario al terminar la fase)_
+
+### 2026-11-29 — Paso 1.3a: `/forecast/latest`, `/history` y `/model`; la explicación se guarda
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `fastapi`, `code-review`.
+- **Objetivo:** endpoints de lectura para el dashboard que no recalculen ni llamen a servicios externos, y que la
+  última previsión se pueda mostrar con su explicación.
+- **Prompts / proceso:** el agente detectó que `predictions` no guardaba la explicación y planteó la decisión
+  (guardarla en una tabla nueva o llamar al LLM en cada vista); el usuario preguntó para qué sirve `/forecast/latest`
+  y por qué se guardan todas las predicciones, y eligió guardarla. Tests primero (contrato SQL + memoria, servicio y
+  API) → implementación → prueba real con uvicorn → review.
+- **Aceptado:** tabla `forecasts` (una fila por ejecución, `init_schema` la crea en BD existentes sin migración);
+  `PredictionRepository.latest()` y `save_explanation()` (este último para `/explain` del 1.3b) con tests de contrato
+  para SQL y la falsa; `ForecastQueryService` (`services/queries.py`) con `latest_forecast`, `history` (ventana por
+  defecto de 7 días, máximo 31, predicción de menor antelación por hora) y `model_info`; modelos `History` /
+  `HistoryHour`; tipo `UtcDatetime` común para cuerpo y *query string*; dependencia genérica construida una vez con el
+  mismo *lock*.
+- **`/code-review` (8 hallazgos):** corregidos 6 — guardar primero las predicciones y luego la explicación dejaba
+  una ventana en que `/forecast/latest` mostraba la ejecución sin texto y un fallo al guardar el texto tumbaba la
+  previsión: ahora el servicio guarda una sola vez, tras explicar, en una transacción (cambio de comportamiento: si
+  explicar falla por un *bug* no se guarda nada; test nuevo); `/history` elegía la predicción guardada la última y no
+  la de menor antelación, como dice la documentación; `latest()` podía empatar por `created_at` (reloj de ~16 ms en
+  Windows con Python 3.12) y desempatar al azar por un `uuid`: ahora `created_at` es estrictamente creciente (test con
+  el reloj congelado); `/model` con métricas incompletas daba 500 (ahora 503 «reentrena»; el test que esperaba 500 se
+  cambió porque cambió el comportamiento acordado, no para que pasara); el docstring de `History` decía que se omitían
+  horas que en realidad salen; `provider`/`ai_model` como `Text`. **Pospuesto:** `/model` deserializa `model.joblib`
+  entero en cada llamada (~200 ms); va con la mejora ya anotada de cachear el modelo por fecha del fichero.
+- **Errores del agente:** dejé dos líneas sin sentido (un `__new__` de «relleno») en un test al escribirlo desde un
+  script; se vieron al releerlo y se borraron.
+- **Verificación:** `pytest -q` 455 passed; cobertura total 98,4 % (`services/queries.py` 100 %); prueba real con
+  uvicorn contra `data/energy.db` (creada antes de la tabla nueva): `/forecast/latest` encontró la ejecución antigua
+  sin explicación; tras `POST /forecast`, `/forecast/latest` devolvió exactamente la misma respuesta en 20 ms;
+  `/history` 422 con ventana de 59 días; `/model` con las métricas reales (MAE HGB 640). El diff es de ~350 líneas
+  sin tests, por encima del objetivo de 300: se entrega en dos commits.
+- **PR:** _(la de la fase 1)_
+
+### 2026-11-30 — Paso 1.3b: `POST /explain` desde el resumen guardado
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `fastapi`, `code-review` (dos pasadas).
+- **Objetivo:** pedir una explicación nueva para una previsión ya guardada, sin *fallback* silencioso al mock, para
+  que un fallo del proveedor se vea (demo de fallo controlado).
+- **Prompts / proceso:** plan aprobado (solo `{origin}`, nunca un `Forecast` enviado por el cliente) → tests primero
+  → implementación → review → el usuario preguntó por qué hacía falta volver a pedir el tiempo y eligió la opción A
+  → reimplementación → segunda review → prueba real con uvicorn.
+- **Diseño inicial rechazado tras la review (error de diseño del agente):** `/explain` reconstruía el resumen
+  volviendo a pedir a Open-Meteo el tiempo del periodo (el resumen necesita la temperatura media) y cargando el
+  modelo para su MAE. Consecuencias: 502 para previsiones de más de ~3 meses aunque estén guardadas, el mismo 502 si
+  falla Open-Meteo o el proveedor de IA, una temperatura que podía no ser la que usó el modelo, y un 500 si el fichero
+  del modelo estaba dañado. La causa era que `forecast()` calculaba el resumen y lo tiraba.
+- **Aceptado (opción A del usuario):** cada previsión guarda su `ForecastSummary` (JSON, tabla `forecast_summaries`;
+  tabla propia porque `init_schema` crea tablas pero no añade columnas a la `forecasts` ya existente), también con
+  `explain=false`; `/explain` lo reutiliza: no llama a Open-Meteo ni carga el modelo (28 ms frente a 195 ms en local) y
+  el texto cita las cifras con las que se predijo. `PredictionRepository.latest_run(origin)` → `SavedForecast`
+  (`run_id`, previsión, resumen); errores de dominio `ForecastNotFoundError` (404) y `SummaryNotStoredError` (409, para
+  ejecuciones anteriores a los resúmenes); `ExplainRequest` / `ExplainResponse` (con `origin`); tipo `Origin` común con
+  `/forecast`.
+- **Segunda review (3 hallazgos, corregidos):** con el resumen siempre calculado, `explain=false` podía fallar si el
+  tiempo no traía temperatura (antes funcionaba): ahora se guarda sin resumen y se avisa en el log; un resumen guardado
+  con una forma antigua de `ForecastSummary` habría roto `/forecast/latest`: ahora se lee como ausente (409 en
+  `/explain`); la fila de `/explain` del plan no tenía `origin` ni el 409.
+- **Rechazados / pospuestos (aceptados por el usuario):** sin token ni límite de uso en `POST /explain` y
+  `POST /forecast` (gastan cuota de NVIDIA) → anotado en el paso 6.4; `/explain` no se registra en `pipeline_runs` →
+  decidir en el 2.2; dos `/explain` simultáneos sobre la misma previsión: gana el último (documentado, sin bloqueo).
+  También se corrigió el plan, que decía «503 si el proveedor cae» en `/explain` cuando el contrato es 502.
+- **Errores del agente:** un test llamaba a un helper que no existía (`predictions_from_another_model`), otro tenía un
+  parámetro y un *fixture* sobrantes; las ediciones mezclaban finales de línea CRLF/LF y hacían que el diff pareciera
+  el doble de grande: se restauraron los finales originales de las líneas sin cambios.
+- **Verificación:** `pytest -q` 493 passed, cobertura 98 %; uvicorn contra `data/energy.db`: la tabla nueva se creó
+  sola, `POST /forecast` con `explain=false` + `POST /explain` → 200 con el texto guardado y una sola llamada a
+  Open-Meteo (la de la previsión), 404 para un origen sin previsión, 422 con un `Forecast` en el cuerpo. ~240 líneas
+  sin tests.
+- **PR:** _(la de la fase 1)_
+
+### 2026-11-30 — Paso 1.4: timeouts → 504, `AI_MOCK_MODE` y 422 para orígenes fuera de la ventana de Open-Meteo
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `code-review`.
+- **Objetivo:** que cada fallo externo dé el código que le toca (504 si no responde a tiempo, 502 si falla, 422 si el
+  error es del que llama) y poder provocar los fallos del proveedor de IA con una variable de entorno para la demo.
+- **Prompts / proceso:** el agente vio que el 1.4 necesitaba `/explain` (1.3b) y preguntó el orden; el usuario lo hizo
+  antes. Plan → pruebas reales antes de diseñar (ventana de Open-Meteo y forma de los *timeouts*) → tests primero
+  (fallaban por nombres inexistentes) → implementación → uvicorn real → review → correcciones.
+- **Comprobado antes de escribir código:** Open-Meteo acepta horas de hoy − 93 días a hoy + 15 días (peticiones reales
+  el 2026-11-30); con los reintentos de urllib3 montados, un *read timeout* llega como `requests.ConnectionError` que
+  envuelve `MaxRetryError(ReadTimeoutError)` y no como `requests.Timeout` (probado con un socket que no responde), así
+  que un `except requests.Timeout` no lo habría visto; `huggingface_hub` convierte sus *timeouts* en
+  `InferenceTimeoutError`, subclase de `TimeoutError`.
+- **Aceptado:** `ExternalTimeoutError` en los dos clientes (504); `AI_MOCK_MODE=ok|down|timeout` en `Settings` y
+  `MockClient` (`down` → 502 en `/explain`, `timeout` → 504 al instante; `/forecast` sigue con `mock-fallback`);
+  `check_history` en el dominio, que el servicio llama antes de pedir el tiempo; `OriginOutOfRangeError` (subclase de
+  `ValidationError`, 422 `origin_out_of_range`) que lanza el cliente de Open-Meteo **antes** de la petición con un día de
+  margen por lado, y también si Open-Meteo responde 400 «out of allowed range». **Cambio sobre el plan:** la regla de la
+  ventana vive en el cliente (es un límite de Open-Meteo) y no en `ForecastService`, que solo ordena las comprobaciones.
+  Reloj inyectable en el cliente para que los tests no dependan de la fecha real.
+- **Tests cambiados por cambio de comportamiento (no para que pasen):** en `test_weather_client.py` el caso `timeout`
+  de «could not be reached» pasó a su propio test de 504, y el 400 «out of allowed range» que se esperaba como 502 ahora
+  es 422 (el test del motivo en el mensaje usa otro 400); en `test_ai_client.py` el caso `timeout` salió de la lista de
+  fallos genéricos a su test de 504.
+- **`/code-review` (4 hallazgos, todos corregidos con test):** en urllib3 2.8 `NewConnectionError` y
+  `NameResolutionError` son subclases de `ConnectTimeoutError`, así que una conexión rechazada o un fallo de DNS daba 504
+  «no respondió en 10 s» en vez de 502 (comprobado con un host `.invalid`; se excluyen como hace `requests`); un
+  *timeout* leyendo el cuerpo llega como `ConnectionError(ReadTimeoutError)` sin `MaxRetryError` y seguía siendo 502; el
+  CLI `forecast` trataba `OriginOutOfRangeError` como «error inesperado» con traza y exit 1 (ahora exit 2, error de
+  entrada); un reloj inyectado sin zona daba `TypeError` (ahora se lee como UTC).
+- **Errores del agente:** el primer cálculo del límite futuro sumaba un día de más (`FUTURE_DAYS + 1`), lo que dejaba
+  sin margen; lo vio el propio agente al comparar con el test. Un test de log usaba `caplog`, que no ve los logs cuando
+  la app se crea dentro del test (`setup_logging(force=True)` cambia los *handlers*); se comprobó en stdout con
+  `capsys`, que además es donde los mira la demo. Una primera ejecución de los tests de ventana falló sin cambio de código
+  relevante y pasó al repetirla (probablemente caché de *bytecode* tras varias escrituras seguidas); no se repitió.
+- **Pospuesto:** el *timeout* de Open-Meteo es por intento: con 3 reintentos y *backoff*, `/forecast` puede tardar
+  ~45 s antes del 504 (documentado en ARCHITECTURE; revisar en el 6.4 si el dashboard necesita menos).
+- **Verificación:** `pytest -q` 538 passed, cobertura 99 %; uvicorn contra `data/energy.db` y el modelo real con
+  `AI_MOCK_MODE=down` y `timeout`: `POST /forecast` 200 `mock-fallback`, `POST /explain` 502 / 504 con `request_id` y la
+  causa en la línea `event=error` del log; origen 2025-06-01 → 422 `origin_out_of_range` con la ventana válida; origen
+  2010 → 422 `insufficient_history` sin llamar a Open-Meteo. Cliente real contra un socket mudo → `ExternalTimeoutError`.
+  ~150 líneas de código cambiadas sin tests ni docs; sin dependencias nuevas; `grep` de secretos solo con valores falsos.
+- **PR:** _(la de la fase 1)_

@@ -9,13 +9,19 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import pytest
 import requests
+from urllib3.exceptions import MaxRetryError, NameResolutionError, NewConnectionError, ReadTimeoutError
 
-from energy_forecast.domain.errors import ExternalServiceError
+from energy_forecast.domain.errors import ExternalServiceError, ExternalTimeoutError, OriginOutOfRangeError
 from energy_forecast.domain.schema import HORIZON_HOURS, WEATHER_COLUMNS
 from energy_forecast.infrastructure.weather_client import CITIES, FORECAST_URL, OpenMeteoForecastClient
 from tests.fakes import FakeWeatherForecastClient
 
 ORIGIN = datetime(2026, 11, 12, 0, 0, tzinfo=timezone.utc)
+# Fixed clock: the served window moves with "now", so tests must not depend on the real date
+NOW = datetime(2026, 11, 13, 5, 30, tzinfo=timezone.utc)
+# With NOW on 2026-11-13: first target hour 2026-08-13 00:00 (92 days back), last 2026-11-27 23:00 (15 days ahead)
+EARLIEST_ORIGIN = datetime(2026, 8, 12, 23, 0, tzinfo=timezone.utc)
+LATEST_ORIGIN = datetime(2026, 11, 26, 23, 0, tzinfo=timezone.utc)
 CITY_TEMPERATURES = {"Madrid": 10.0, "Barcelona": 20.0, "Valencia": 30.0, "Sevilla": 40.0, "Bilbao": 0.0}
 # 0.30·10 + 0.25·20 + 0.15·30 + 0.15·40 + 0.15·0 = 18.5
 EXPECTED_TEMPERATURE = 18.5
@@ -31,8 +37,8 @@ def city_payload(temperature: float, origin: datetime = ORIGIN, hours: int = HOR
     return {"latitude": 0.0, "longitude": 0.0, "hourly": hourly}
 
 
-def full_payload() -> list[dict]:
-    return [city_payload(CITY_TEMPERATURES[city]) for city in CITIES]
+def full_payload(origin: datetime = ORIGIN) -> list[dict]:
+    return [city_payload(CITY_TEMPERATURES[city], origin) for city in CITIES]
 
 
 class FakeResponse:
@@ -65,7 +71,7 @@ class FakeSession:
 
 def client_with(response: FakeResponse | None = None, error: Exception | None = None):
     session = FakeSession(response, error)
-    return OpenMeteoForecastClient(timeout_s=5, session=session), session
+    return OpenMeteoForecastClient(timeout_s=5, session=session, clock=lambda: NOW), session
 
 
 # ---------------------------------------------------------------- happy path
@@ -128,23 +134,19 @@ def test_extra_hours_in_the_answer_are_ignored():
 # ---------------------------------------------------------------- errors
 
 
-@pytest.mark.parametrize(
-    "error",
-    [requests.Timeout("read timed out"), requests.ConnectionError("no route to host")],
-    ids=["timeout", "connection"],
-)
-def test_network_errors_raise_external_service_error(error):
-    client, _ = client_with(error=error)
+def test_network_errors_raise_external_service_error():
+    """Timeouts are a subclass with their own message and status: `test_timeouts_raise_external_timeout_error`."""
+    client, _ = client_with(error=requests.ConnectionError("no route to host"))
 
     with pytest.raises(ExternalServiceError, match="could not be reached"):
         client.next_hours(ORIGIN)
 
 
 def test_http_error_includes_open_meteo_reason():
-    reason = {"error": True, "reason": "Parameter 'start_hour' is out of allowed range"}
+    reason = {"error": True, "reason": "Cannot initialize WeatherVariable from invalid String value"}
     client, _ = client_with(FakeResponse(reason, status_code=400))
 
-    with pytest.raises(ExternalServiceError, match="400: Parameter 'start_hour' is out of allowed range"):
+    with pytest.raises(ExternalServiceError, match="400: Cannot initialize WeatherVariable"):
         client.next_hours(ORIGIN)
 
 
@@ -208,6 +210,110 @@ def test_invalid_origin_raises_before_any_request(origin):
         client.next_hours(origin)
 
     assert session.requests == []
+
+
+# ---------------------------------------------------------------- timeouts (504) vs other failures (502)
+
+
+def _retried_read_timeout() -> requests.ConnectionError:
+    """What `requests` raises for a read timeout once urllib3 retries are mounted (checked against a silent
+    socket): a `ConnectionError` wrapping `MaxRetryError(reason=ReadTimeoutError)`, not a `requests.Timeout`."""
+    reason = ReadTimeoutError(None, FORECAST_URL, "Read timed out. (read timeout=5)")
+    return requests.ConnectionError(MaxRetryError(None, FORECAST_URL, reason=reason))
+
+
+def _body_read_timeout() -> requests.ConnectionError:
+    """A timeout while reading the body (`iter_content`): the `ReadTimeoutError` itself, no `MaxRetryError`."""
+    return requests.ConnectionError(ReadTimeoutError(None, FORECAST_URL, "Read timed out."))
+
+
+def _unreachable(reason) -> requests.ConnectionError:
+    return requests.ConnectionError(MaxRetryError(None, FORECAST_URL, reason=reason))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [requests.Timeout("read timed out"), requests.ConnectTimeout("connect timed out"), _retried_read_timeout(),
+     _body_read_timeout()],
+    ids=["timeout", "connect-timeout", "read-timeout-after-retries", "body-read-timeout"],
+)
+def test_timeouts_raise_external_timeout_error(error):
+    client, _ = client_with(error=error)
+
+    with pytest.raises(ExternalTimeoutError, match="did not answer within 5 s"):
+        client.next_hours(ORIGIN)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [requests.ConnectionError("no route to host"),
+     # urllib3 makes these subclasses of `ConnectTimeoutError`: still "unreachable", not "slow" (checked on 2.8)
+     _unreachable(NewConnectionError(None, "Failed to establish a new connection: [Errno 111] refused")),
+     _unreachable(NameResolutionError("api.open-meteo.com", None, OSError("getaddrinfo failed")))],
+    ids=["plain", "refused", "dns-failure"],
+)
+def test_a_connection_error_is_not_a_timeout(error):
+    client, _ = client_with(error=error)
+
+    with pytest.raises(ExternalServiceError) as raised:
+        client.next_hours(ORIGIN)
+
+    assert not isinstance(raised.value, ExternalTimeoutError)
+
+
+# ---------------------------------------------------------------- window that Open-Meteo serves (422, not 502)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [EARLIEST_ORIGIN - timedelta(hours=1), datetime(2024, 1, 1, tzinfo=timezone.utc),
+     LATEST_ORIGIN + timedelta(hours=1)],
+    ids=["one-hour-too-old", "years-old", "too-far-ahead"],
+)
+def test_origin_outside_the_served_window_raises_before_any_request(origin):
+    client, session = client_with(FakeResponse(full_payload()))
+
+    with pytest.raises(OriginOutOfRangeError, match="2026-08-13T00:00.*2026-11-27T23:00"):
+        client.next_hours(origin)
+
+    assert session.requests == []
+
+
+@pytest.mark.parametrize("origin", [EARLIEST_ORIGIN, LATEST_ORIGIN], ids=["earliest", "latest"])
+def test_origins_at_the_edges_of_the_window_are_requested(origin):
+    client, session = client_with(FakeResponse(full_payload(origin)))
+
+    forecast = client.next_hours(origin)
+
+    assert len(forecast) == HORIZON_HOURS
+    assert len(session.requests) == 1
+
+
+def test_a_naive_clock_is_read_as_utc():
+    session = FakeSession(FakeResponse(full_payload()))
+    client = OpenMeteoForecastClient(session=session, clock=lambda: NOW.replace(tzinfo=None))
+
+    assert len(client.next_hours(ORIGIN)) == HORIZON_HOURS
+    with pytest.raises(OriginOutOfRangeError):
+        client.next_hours(EARLIEST_ORIGIN - timedelta(hours=1))
+
+
+def test_open_meteo_out_of_range_answer_is_an_origin_error():
+    """Safety net if Open-Meteo's window shrinks below ours: its 400 means the origin, not a broken upstream."""
+    reason = "Parameter 'start_hour' is out of allowed range from 2026-08-29 to 2026-12-15"
+    client, _ = client_with(FakeResponse({"error": True, "reason": reason}, status_code=400))
+
+    with pytest.raises(OriginOutOfRangeError, match="out of allowed range"):
+        client.next_hours(ORIGIN)
+
+
+def test_other_open_meteo_client_errors_stay_upstream_errors():
+    client, _ = client_with(FakeResponse({"error": True, "reason": "Cannot initialize WeatherVariable"}, 400))
+
+    with pytest.raises(ExternalServiceError) as raised:
+        client.next_hours(ORIGIN)
+
+    assert not isinstance(raised.value, OriginOutOfRangeError)
 
 
 # ---------------------------------------------------------------- fake

@@ -1,14 +1,16 @@
 """Use case: 24 h forecast with explanation. Used by the `forecast` CLI (Project II) and the API (Project III)."""
 
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-import pandas as pd
-
-from energy_forecast.domain.errors import ExternalServiceError, InsufficientHistoryError
-from energy_forecast.domain.features import build_inference_frame
-from energy_forecast.domain.models import Forecast
+from energy_forecast.domain.errors import (
+    ExternalServiceError,
+    ForecastNotFoundError,
+    InsufficientHistoryError,
+    SummaryNotStoredError,
+)
+from energy_forecast.domain.features import build_inference_frame, check_history
+from energy_forecast.domain.models import Forecast, ForecastSummary
 from energy_forecast.domain.predictor import predict_forecast
 from energy_forecast.domain.schema import MIN_HISTORY_HOURS
 from energy_forecast.domain.summary import summarize_forecast
@@ -27,15 +29,6 @@ logger = get_logger("forecast")
 FALLBACK_PROVIDER = "mock-fallback"
 
 
-@dataclass(frozen=True)
-class _Prediction:
-    """What the explanation needs from the prediction step, besides the `Forecast` itself."""
-    forecast: Forecast
-    history: pd.DataFrame
-    weather_forecast: pd.DataFrame
-    model_metrics: dict[str, Any]
-
-
 def _model_mae(metrics: dict[str, Any]) -> float | None:
     """Test MAE of the saved model, from the metrics saved by `train` (`None` if they are missing)."""
     try:
@@ -45,7 +38,7 @@ def _model_mae(metrics: dict[str, Any]) -> float | None:
 
 
 class ForecastService:
-    """Orchestrates history + weather forecast → features → model → database → AI explanation."""
+    """Orchestrates history + weather forecast → features → model → summary → AI explanation → database."""
 
     def __init__(
         self,
@@ -64,18 +57,25 @@ class ForecastService:
         self._ai_client = ai_client if ai_client is not None else MockClient()
 
     def forecast(self, origin: datetime | None = None, explain: bool = True) -> Forecast:
-        """Predicts the 24 hours after `origin` (by default, the last hour with known demand), saves them
-        and, if `explain`, adds the AI explanation.
+        """Predicts the 24 hours after `origin` (by default, the last hour with known demand), adds the AI
+        explanation if `explain`, and saves the result once: predictions, explanation and the summary the
+        explanation is written from, together, so `/forecast/latest` never shows a half-written run and `/explain`
+        can write a new text later from the same figures. The summary is saved even without explanation.
 
         The run is recorded in `pipeline_runs`. On any error it is marked as `error` and the exception is
         re-raised: `ModelNotFoundError` (no trained model), `InsufficientHistoryError` (not enough history
-        before `origin`), `ExternalServiceError` (weather forecast unavailable), `ValueError` (invalid origin).
+        before `origin`, checked before the weather is requested), `OriginOutOfRangeError` (no weather forecast
+        served for that origin), `ExternalServiceError` / `ExternalTimeoutError` (weather forecast unavailable),
+        `ValueError` (invalid origin).
         A failure of the AI provider never fails the forecast: the mock explanation is used instead.
         """
         run_id = self._runs.start("forecast")
         try:
-            prediction = self._predict(origin)
-            forecast = self._explain(prediction) if explain else prediction.forecast
+            forecast, summary = self._predict(origin, summary_required=explain)
+            if explain:  # then the summary exists (required above)
+                forecast = self._explain_with_fallback(forecast, summary)
+            # Saved after the explanation: an AI failure cannot lose the predictions (it falls back to the mock)
+            self._predictions.save(forecast, summary)
         except Exception as exc:
             self._runs.finish(run_id, "error", error=f"{type(exc).__name__}: {exc}")
             logger.error("Forecast failed (run %s): %s", run_id, exc)
@@ -86,7 +86,37 @@ class ForecastService:
                     run_id, forecast.origin.isoformat(), forecast.model_version, forecast.provider)
         return forecast
 
-    def _predict(self, origin: datetime | None) -> _Prediction:
+    def explain(self, origin: datetime | None = None) -> Forecast:
+        """New explanation for an already stored forecast (by default, the latest), which replaces its stored one.
+
+        It is written from the summary stored with the forecast, so no external service but the AI provider is
+        called and the text describes the figures the model actually used. Unlike `forecast`, there is **no
+        fallback to the mock**: an AI failure (`ExternalServiceError`, or `ExternalTimeoutError`) is raised and the
+        stored explanation is kept. `ForecastNotFoundError` if there is no stored forecast for `origin`;
+        `SummaryNotStoredError` if it was saved before summaries were stored.
+        """
+        saved = self._predictions.latest_run(origin)
+        if saved is None:
+            raise ForecastNotFoundError(
+                "No forecast has been stored yet: run POST /forecast first" if origin is None
+                else f"No stored forecast for origin {origin.isoformat()}"
+            )
+        if saved.summary is None:
+            raise SummaryNotStoredError(
+                f"The forecast for origin {saved.forecast.origin.isoformat()} was stored before summaries were saved: "
+                "run POST /forecast again to explain it"
+            )
+
+        text = self._ai_client.explain(saved.summary)
+        provider, ai_model = self._ai_client.name, self._ai_client.model
+        self._predictions.save_explanation(saved.run_id, text, provider, ai_model)
+        logger.info("Explanation replaced (forecast run %s, origin %s) by %s",
+                    saved.run_id, saved.forecast.origin.isoformat(), provider)
+        return saved.forecast.model_copy(update={"explanation": text, "provider": provider, "ai_model": ai_model})
+
+    def _predict(self, origin: datetime | None, summary_required: bool) -> tuple[Forecast, ForecastSummary | None]:
+        """The forecast and its summary. Without `summary_required` (no explanation asked for), a summary that
+        cannot be built (e.g. no forecast temperature) is logged and left out instead of failing the forecast."""
         # The model first: it is local and cheap, so a missing model fails before calling Open-Meteo
         stored = self._model_store.load()
         if origin is None:
@@ -96,18 +126,24 @@ class ForecastService:
         logger.info("Forecast started: origin %s, model %s", origin.isoformat(), stored.version)
 
         history = self._observations.last_hours(MIN_HISTORY_HOURS, until=origin)
+        # Before Open-Meteo: missing history is the caller's 422, and must not hide behind a weather failure
+        check_history(history, origin)
         weather_forecast = self._weather.next_hours(origin)
         features = build_inference_frame(history, weather_forecast, origin)
         forecast = predict_forecast(stored.model, features, origin, stored.version)
-        # The predictions are saved before the explanation: they do not depend on the AI provider
-        self._predictions.save(forecast)
-        return _Prediction(forecast, history, weather_forecast, stored.metrics)
+        # The figures the explanation will quote, from the same history, weather and model as the prediction
+        try:
+            summary = summarize_forecast(forecast, history, weather_forecast, _model_mae(stored.metrics))
+        except ValueError as exc:
+            if summary_required:
+                raise
+            logger.warning("Forecast for %s saved without summary (it cannot be explained later): %s",
+                           origin.isoformat(), exc)
+            summary = None
+        return forecast, summary
 
-    def _explain(self, prediction: _Prediction) -> Forecast:
+    def _explain_with_fallback(self, forecast: Forecast, summary: ForecastSummary) -> Forecast:
         """Adds `explanation`, `provider` and `ai_model`; if the AI provider fails, uses the mock (§13)."""
-        summary = summarize_forecast(
-            prediction.forecast, prediction.history, prediction.weather_forecast, _model_mae(prediction.model_metrics)
-        )
         try:
             text = self._ai_client.explain(summary)
             provider, ai_model = self._ai_client.name, self._ai_client.model
@@ -115,4 +151,4 @@ class ForecastService:
             logger.warning("AI provider '%s' failed, using the mock explanation: %s", self._ai_client.name, exc)
             text = MockClient().explain(summary)
             provider, ai_model = FALLBACK_PROVIDER, None
-        return prediction.forecast.model_copy(update={"explanation": text, "provider": provider, "ai_model": ai_model})
+        return forecast.model_copy(update={"explanation": text, "provider": provider, "ai_model": ai_model})
