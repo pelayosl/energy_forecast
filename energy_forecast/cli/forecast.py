@@ -11,7 +11,12 @@ from zoneinfo import ZoneInfo
 
 from energy_forecast.bootstrap import build_forecast_service
 from energy_forecast.cli import EXIT_FAILURE, EXIT_INPUT_ERROR, EXIT_OK, load_cli_settings
-from energy_forecast.domain.errors import ExternalServiceError, InsufficientHistoryError, ModelNotFoundError
+from energy_forecast.domain.errors import (
+    ExternalServiceError,
+    InsufficientHistoryError,
+    ModelNotFoundError,
+    OriginOutOfRangeError,
+)
 from energy_forecast.domain.models import Forecast
 from energy_forecast.domain.schema import LOCAL_TIMEZONE
 from energy_forecast.logging_config import get_logger, setup_logging
@@ -77,7 +82,8 @@ def format_forecast(forecast: Forecast) -> str:
 def main(argv: list[str] | None = None) -> int:
     """Runs the forecast, writes the JSON report and returns the exit code.
 
-    0 ok · 2 no trained model, not enough history or invalid `--origin` · 1 weather service down or unexpected error.
+    0 ok · 2 no trained model, not enough history, invalid `--origin` or one outside the weather forecast window
+    · 1 weather service down or unexpected error.
     """
     args = parse_args(argv)
 
@@ -88,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         forecast = build_forecast_service(settings).forecast(origin=args.origin, explain=args.explain)
-    except (ModelNotFoundError, InsufficientHistoryError) as exc:
+    except (ModelNotFoundError, InsufficientHistoryError, OriginOutOfRangeError) as exc:
         logger.error("Cannot forecast: %s", exc)
         return EXIT_INPUT_ERROR
     except ExternalServiceError as exc:

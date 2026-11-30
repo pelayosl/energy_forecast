@@ -268,3 +268,47 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
   Open-Meteo (la de la previsión), 404 para un origen sin previsión, 422 con un `Forecast` en el cuerpo. ~240 líneas
   sin tests.
 - **PR:** _(la de la fase 1)_
+
+### 2026-11-30 — Paso 1.4: timeouts → 504, `AI_MOCK_MODE` y 422 para orígenes fuera de la ventana de Open-Meteo
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `code-review`.
+- **Objetivo:** que cada fallo externo dé el código que le toca (504 si no responde a tiempo, 502 si falla, 422 si el
+  error es del que llama) y poder provocar los fallos del proveedor de IA con una variable de entorno para la demo.
+- **Prompts / proceso:** el agente vio que el 1.4 necesitaba `/explain` (1.3b) y preguntó el orden; el usuario lo hizo
+  antes. Plan → pruebas reales antes de diseñar (ventana de Open-Meteo y forma de los *timeouts*) → tests primero
+  (fallaban por nombres inexistentes) → implementación → uvicorn real → review → correcciones.
+- **Comprobado antes de escribir código:** Open-Meteo acepta horas de hoy − 93 días a hoy + 15 días (peticiones reales
+  el 2026-11-30); con los reintentos de urllib3 montados, un *read timeout* llega como `requests.ConnectionError` que
+  envuelve `MaxRetryError(ReadTimeoutError)` y no como `requests.Timeout` (probado con un socket que no responde), así
+  que un `except requests.Timeout` no lo habría visto; `huggingface_hub` convierte sus *timeouts* en
+  `InferenceTimeoutError`, subclase de `TimeoutError`.
+- **Aceptado:** `ExternalTimeoutError` en los dos clientes (504); `AI_MOCK_MODE=ok|down|timeout` en `Settings` y
+  `MockClient` (`down` → 502 en `/explain`, `timeout` → 504 al instante; `/forecast` sigue con `mock-fallback`);
+  `check_history` en el dominio, que el servicio llama antes de pedir el tiempo; `OriginOutOfRangeError` (subclase de
+  `ValidationError`, 422 `origin_out_of_range`) que lanza el cliente de Open-Meteo **antes** de la petición con un día de
+  margen por lado, y también si Open-Meteo responde 400 «out of allowed range». **Cambio sobre el plan:** la regla de la
+  ventana vive en el cliente (es un límite de Open-Meteo) y no en `ForecastService`, que solo ordena las comprobaciones.
+  Reloj inyectable en el cliente para que los tests no dependan de la fecha real.
+- **Tests cambiados por cambio de comportamiento (no para que pasen):** en `test_weather_client.py` el caso `timeout`
+  de «could not be reached» pasó a su propio test de 504, y el 400 «out of allowed range» que se esperaba como 502 ahora
+  es 422 (el test del motivo en el mensaje usa otro 400); en `test_ai_client.py` el caso `timeout` salió de la lista de
+  fallos genéricos a su test de 504.
+- **`/code-review` (4 hallazgos, todos corregidos con test):** en urllib3 2.8 `NewConnectionError` y
+  `NameResolutionError` son subclases de `ConnectTimeoutError`, así que una conexión rechazada o un fallo de DNS daba 504
+  «no respondió en 10 s» en vez de 502 (comprobado con un host `.invalid`; se excluyen como hace `requests`); un
+  *timeout* leyendo el cuerpo llega como `ConnectionError(ReadTimeoutError)` sin `MaxRetryError` y seguía siendo 502; el
+  CLI `forecast` trataba `OriginOutOfRangeError` como «error inesperado» con traza y exit 1 (ahora exit 2, error de
+  entrada); un reloj inyectado sin zona daba `TypeError` (ahora se lee como UTC).
+- **Errores del agente:** el primer cálculo del límite futuro sumaba un día de más (`FUTURE_DAYS + 1`), lo que dejaba
+  sin margen; lo vio el propio agente al comparar con el test. Un test de log usaba `caplog`, que no ve los logs cuando
+  la app se crea dentro del test (`setup_logging(force=True)` cambia los *handlers*); se comprobó en stdout con
+  `capsys`, que además es donde los mira la demo. Una primera ejecución de los tests de ventana falló sin cambio de código
+  relevante y pasó al repetirla (probablemente caché de *bytecode* tras varias escrituras seguidas); no se repitió.
+- **Pospuesto:** el *timeout* de Open-Meteo es por intento: con 3 reintentos y *backoff*, `/forecast` puede tardar
+  ~45 s antes del 504 (documentado en ARCHITECTURE; revisar en el 6.4 si el dashboard necesita menos).
+- **Verificación:** `pytest -q` 538 passed, cobertura 99 %; uvicorn contra `data/energy.db` y el modelo real con
+  `AI_MOCK_MODE=down` y `timeout`: `POST /forecast` 200 `mock-fallback`, `POST /explain` 502 / 504 con `request_id` y la
+  causa en la línea `event=error` del log; origen 2025-06-01 → 422 `origin_out_of_range` con la ventana válida; origen
+  2010 → 422 `insufficient_history` sin llamar a Open-Meteo. Cliente real contra un socket mudo → `ExternalTimeoutError`.
+  ~150 líneas de código cambiadas sin tests ni docs; sin dependencias nuevas; `grep` de secretos solo con valores falsos.
+- **PR:** _(la de la fase 1)_

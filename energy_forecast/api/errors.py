@@ -20,6 +20,7 @@ from energy_forecast.domain.errors import (
     ForecastNotFoundError,
     InsufficientHistoryError,
     ModelNotFoundError,
+    OriginOutOfRangeError,
     SummaryNotStoredError,
     ValidationError,
 )
@@ -53,9 +54,10 @@ class _DomainErrorMapping:
 
 
 # Starlette picks the handler of the closest class in the exception's MRO, so subclasses
-# (`SchemaError`, `ExternalTimeoutError`) inherit their parent's mapping unless listed themselves.
+# (`SchemaError`) inherit their parent's mapping unless listed themselves.
 DOMAIN_ERRORS: dict[type[Exception], _DomainErrorMapping] = {
     ValidationError: _DomainErrorMapping(422, "validation_error", None),
+    OriginOutOfRangeError: _DomainErrorMapping(422, "origin_out_of_range", None),
     InsufficientHistoryError: _DomainErrorMapping(422, "insufficient_history", None),
     ForecastNotFoundError: _DomainErrorMapping(404, "not_found", None),
     SummaryNotStoredError: _DomainErrorMapping(409, "summary_not_stored", None),

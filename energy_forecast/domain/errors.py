@@ -13,6 +13,10 @@ class SchemaError(ValidationError):
     '''Required columns are missing from the source data'''
 
 
+class OriginOutOfRangeError(ValidationError):
+    '''The forecast origin is outside the period an external source can serve (e.g. Open-Meteo's ~3 months back)'''
+
+
 class InsufficientHistoryError(Exception):
     '''There is not enough history before the origin to compute lags and rolling means'''
 

@@ -9,7 +9,7 @@ from energy_forecast.domain.errors import (
     InsufficientHistoryError,
     SummaryNotStoredError,
 )
-from energy_forecast.domain.features import build_inference_frame
+from energy_forecast.domain.features import build_inference_frame, check_history
 from energy_forecast.domain.models import Forecast, ForecastSummary
 from energy_forecast.domain.predictor import predict_forecast
 from energy_forecast.domain.schema import MIN_HISTORY_HOURS
@@ -64,7 +64,9 @@ class ForecastService:
 
         The run is recorded in `pipeline_runs`. On any error it is marked as `error` and the exception is
         re-raised: `ModelNotFoundError` (no trained model), `InsufficientHistoryError` (not enough history
-        before `origin`), `ExternalServiceError` (weather forecast unavailable), `ValueError` (invalid origin).
+        before `origin`, checked before the weather is requested), `OriginOutOfRangeError` (no weather forecast
+        served for that origin), `ExternalServiceError` / `ExternalTimeoutError` (weather forecast unavailable),
+        `ValueError` (invalid origin).
         A failure of the AI provider never fails the forecast: the mock explanation is used instead.
         """
         run_id = self._runs.start("forecast")
@@ -124,6 +126,8 @@ class ForecastService:
         logger.info("Forecast started: origin %s, model %s", origin.isoformat(), stored.version)
 
         history = self._observations.last_hours(MIN_HISTORY_HOURS, until=origin)
+        # Before Open-Meteo: missing history is the caller's 422, and must not hide behind a weather failure
+        check_history(history, origin)
         weather_forecast = self._weather.next_hours(origin)
         features = build_inference_frame(history, weather_forecast, origin)
         forecast = predict_forecast(stored.model, features, origin, stored.version)

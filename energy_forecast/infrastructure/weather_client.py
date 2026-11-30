@@ -3,19 +3,25 @@
 The model is trained with the national weather of dsia-dataset: a population-weighted mean of 5 cities.
 The forecast is aggregated in exactly the same way, so the model receives comparable values.
 
-Open-Meteo serves forecasts from about 3 months in the past to about 15 days ahead. An origin outside that
-range is answered with a 400, which becomes an `ExternalServiceError`.
+Open-Meteo serves forecasts from about 3 months in the past to about 15 days ahead (checked on 2026-11-30: dates
+from today - 93 days to today + 15 days). An origin outside that window is the caller's mistake, not an upstream
+failure: it raises `OriginOutOfRangeError` (422 in the API) before any request, and Open-Meteo's own "out of allowed
+range" 400 is mapped to the same error in case its window shrinks below ours. Timeouts raise
+`ExternalTimeoutError` (504); any other failure `ExternalServiceError` (502).
 """
 
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import NewConnectionError
+from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 from urllib3.util.retry import Retry
 
-from energy_forecast.domain.errors import ExternalServiceError
+from energy_forecast.domain.errors import ExternalServiceError, ExternalTimeoutError, OriginOutOfRangeError
 from energy_forecast.domain.schema import HORIZON_HOURS, TIME_COLUMN, WEATHER_COLUMNS
 from energy_forecast.logging_config import get_logger
 
@@ -25,6 +31,12 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_S = 10
 RETRIES = 3  # connection errors, 429 and 5xx, with exponential backoff
 HOUR_FORMAT = "%Y-%m-%dT%H:%M"  # format of `start_hour` / `end_hour` and of the `time` of the response
+# Target hours we ask for: from today - PAST_DAYS (00:00 UTC) to the end of today + FUTURE_DAYS - 1. One day narrower
+# on each side than the dates Open-Meteo served (today - 93 to today + 15), because its window moves when it
+# updates, not at our midnight.
+PAST_DAYS = 92
+FUTURE_DAYS = 15
+OUT_OF_RANGE_REASON = "out of allowed range"  # text of Open-Meteo's 400 for dates outside its window
 
 # Same cities and weights as dsia-dataset
 CITIES = {
@@ -54,6 +66,18 @@ def _target_hours(origin: datetime, hours: int) -> pd.DatetimeIndex:
     return pd.date_range(timestamp + pd.Timedelta(hours=1), periods=hours, freq="h", name=TIME_COLUMN)
 
 
+def _is_timeout(exc: requests.RequestException) -> bool:
+    """With retries mounted, a read timeout arrives as a `requests.ConnectionError` wrapping
+    `MaxRetryError(reason=ReadTimeoutError)`, not as `requests.Timeout`; a timeout while reading the body, as a
+    `ConnectionError` wrapping the `ReadTimeoutError` itself. In urllib3 `NewConnectionError` (refused, DNS failure)
+    subclasses `ConnectTimeoutError`, so it is excluded, as `requests` does: that host is unreachable, not slow."""
+    if isinstance(exc, requests.Timeout):
+        return True
+    wrapped = exc.args[0] if exc.args else None
+    cause = getattr(wrapped, "reason", wrapped)  # `MaxRetryError` → its reason; a bare urllib3 error → itself
+    return isinstance(cause, Urllib3TimeoutError) and not isinstance(cause, NewConnectionError)
+
+
 def _default_session() -> requests.Session:
     retry = Retry(total=RETRIES, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504), allowed_methods=["GET"])
     session = requests.Session()
@@ -64,19 +88,40 @@ def _default_session() -> requests.Session:
 class OpenMeteoForecastClient:
     """Open-Meteo client: forecast per city (one request for all of them) and population-weighted mean."""
 
-    def __init__(self, timeout_s: float = REQUEST_TIMEOUT_S, session: requests.Session | None = None) -> None:
+    def __init__(
+        self,
+        timeout_s: float = REQUEST_TIMEOUT_S,
+        session: requests.Session | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ) -> None:
         self._timeout_s = timeout_s
         self._session = session if session is not None else _default_session()
+        self._clock = clock  # injectable: the served window depends on today's date
 
     def next_hours(self, origin: datetime, hours: int = HORIZON_HOURS) -> pd.DataFrame:
-        """Raises `ExternalServiceError` on HTTP errors, timeouts or incomplete responses."""
+        """Raises `OriginOutOfRangeError` if the target hours fall outside the window Open-Meteo serves (checked
+        before any request), `ExternalTimeoutError` on timeouts and `ExternalServiceError` on HTTP errors or
+        incomplete responses."""
         target = _target_hours(origin, hours)
+        self._check_window(target)
         payload = self._request(target)
         city_frames = self._parse(payload, target)
         weights = pd.Series({city: values["weight"] for city, values in CITIES.items()})
         national = sum(frame * (weights[city] / weights.sum()) for city, frame in city_frames.items())
         logger.info("Weather forecast received for %s - %s", target[0].isoformat(), target[-1].isoformat())
         return national.reset_index()[[TIME_COLUMN, *WEATHER_COLUMNS]]
+
+    def _check_window(self, target: pd.DatetimeIndex) -> None:
+        now = pd.Timestamp(self._clock())
+        today = (now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")).floor("D")  # naive = UTC
+        first = today - pd.Timedelta(days=PAST_DAYS)
+        last = today + pd.Timedelta(days=FUTURE_DAYS) - pd.Timedelta(hours=1)
+        if target[0] < first or target[-1] > last:
+            raise OriginOutOfRangeError(
+                f"Open-Meteo only serves weather forecasts for target hours from {first:%Y-%m-%dT%H:%MZ} to "
+                f"{last:%Y-%m-%dT%H:%MZ}; the origin {(target[0] - pd.Timedelta(hours=1)).isoformat()} is outside "
+                "that window: use a recent origin (or update the dataset if the latest data is that old)"
+            )
 
     def _request(self, target: pd.DatetimeIndex) -> Any:
         params = {
@@ -90,9 +135,16 @@ class OpenMeteoForecastClient:
         try:
             response = self._session.get(FORECAST_URL, params=params, timeout=self._timeout_s)
         except requests.RequestException as exc:
+            if _is_timeout(exc):
+                raise ExternalTimeoutError(
+                    f"Open-Meteo did not answer within {self._timeout_s:g} s per attempt ({RETRIES} retries): {exc}"
+                ) from exc
             raise ExternalServiceError(f"Open-Meteo could not be reached: {exc}") from exc
         if not response.ok:
-            raise ExternalServiceError(f"Open-Meteo answered {response.status_code}: {self._reason(response)}")
+            reason = self._reason(response)
+            if response.status_code == 400 and OUT_OF_RANGE_REASON in reason:
+                raise OriginOutOfRangeError(f"Open-Meteo cannot serve these hours: {reason}")
+            raise ExternalServiceError(f"Open-Meteo answered {response.status_code}: {reason}")
         try:
             return response.json()
         except ValueError as exc:

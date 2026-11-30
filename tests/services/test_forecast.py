@@ -131,6 +131,17 @@ def test_origin_without_enough_history_raises(service, predictions, runs):
     assert "InsufficientHistoryError" in runs.get("run-1")["error"]
 
 
+def test_history_is_checked_before_calling_the_weather_service(service, weather):
+    """Not enough history is the caller's problem (422): Open-Meteo must not be asked first, or its own failure
+    (e.g. an origin outside its window) would hide it behind a 502."""
+    too_early = FORECAST_ORIGIN - timedelta(hours=HORIZON_HOURS + MIN_HISTORY_HOURS)
+
+    with pytest.raises(InsufficientHistoryError):
+        service.forecast(origin=too_early)
+
+    assert weather.origins == []
+
+
 def test_origin_after_the_last_observation_raises(service):
     with pytest.raises(InsufficientHistoryError):
         service.forecast(origin=FORECAST_ORIGIN + timedelta(hours=5))

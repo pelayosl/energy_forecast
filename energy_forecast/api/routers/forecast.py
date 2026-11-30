@@ -10,7 +10,9 @@ from energy_forecast.domain.models import Forecast
 router = APIRouter(prefix="/forecast", tags=["forecast"])
 
 ERROR_RESPONSES = {
-    422: {"model": ErrorResponse, "description": "Invalid request or not enough history before the origin"},
+    422: {"model": ErrorResponse,
+          "description": "Invalid request, not enough history before the origin, or an origin outside the window "
+                         "Open-Meteo serves (`origin_out_of_range`)"},
     500: {"model": ErrorResponse, "description": "Unexpected error"},
     502: {"model": ErrorResponse, "description": "The weather forecast service failed"},
     503: {"model": ErrorResponse, "description": "No trained model"},

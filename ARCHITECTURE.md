@@ -113,12 +113,13 @@ CLI forecast  (P. III: también POST /forecast)
   └─► ForecastService.forecast(origin, explain=True)
         ├─► ModelStore.load()                       primero: sin modelo falla antes de llamar a la red
         ├─► ObservationRepository.last_hours(336)   MIN_HISTORY_HOURS
-        ├─► WeatherForecastClient.next_hours(origin)
+        ├─► check_history(history, origin)          antes de la red: sin histórico, 422 (no un fallo de Open-Meteo)
+        ├─► WeatherForecastClient.next_hours(origin) origen fuera de su ventana → 422 sin petición; timeout → 504
         ├─► build_inference_frame(history, weather)
         ├─► predict_forecast(model, features)       → Forecast
-        ├─► PredictionRepository.save(forecast)
         ├─► summarize_forecast(...)                 → ForecastSummary
-        └─► AIClient.explain(summary)               mock | nvidia; si falla, mock-fallback
+        ├─► AIClient.explain(summary)               mock | nvidia; si falla, mock-fallback
+        └─► PredictionRepository.save(forecast, summary)   una sola vez, tras explicar
 ```
 
 ---
@@ -203,9 +204,21 @@ cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorRes
 | Petición inválida (validación de FastAPI/Pydantic, JSON mal formado) | 422 | `validation_error` | Campos y motivo (máx. 3) |
 | `ValidationError` / `SchemaError` | 422 | `validation_error` | Mensaje de la excepción |
 | `InsufficientHistoryError` | 422 | `insufficient_history` | Mensaje de la excepción |
+| `OriginOutOfRangeError` (subclase de `ValidationError`): origen fuera de la ventana que sirve Open-Meteo | 422 | `origin_out_of_range` | Mensaje con la ventana válida |
 | `ModelNotFoundError` | 503 | `model_unavailable` | Texto fijo |
 | `ExternalServiceError` (Open-Meteo, NVIDIA) | 502 | `upstream_error` | Texto fijo |
-| `ExternalTimeoutError` (subclase de la anterior; los clientes la lanzan desde el paso 1.4) | 504 | `upstream_timeout` | Texto fijo |
+| `ExternalTimeoutError` (subclase de la anterior): Open-Meteo o NVIDIA sin respuesta a tiempo | 504 | `upstream_timeout` | Texto fijo |
+
+**Fallos de dependencias externas** (paso 1.4). Open-Meteo sirve previsiones para horas de hoy − 93 días a
+hoy + 15 días (comprobado el 2026-11-30); el cliente pide solo de hoy − 92 a hoy + 14 (un día de margen a cada lado,
+porque la ventana de Open-Meteo se mueve cuando actualiza) y, fuera de ella, lanza `OriginOutOfRangeError` sin hacer la
+petición. Si aun así Open-Meteo responde 400 «out of allowed range», se traduce al mismo error. Es un 422 porque lo
+arregla quien llama (otro origen, o actualizar el dataset si el último dato es tan antiguo). El servicio comprueba el
+histórico antes de pedir el tiempo, así que un origen sin histórico da `insufficient_history` y no se llama a la red.
+Con los reintentos de urllib3 montados, un *read timeout* llega como `requests.ConnectionError` que envuelve
+`MaxRetryError(ReadTimeoutError)`, no como `requests.Timeout`: el cliente mira la causa para dar 504. El cliente de
+NVIDIA reconoce el `InferenceTimeoutError` de `huggingface_hub` (subclase de `TimeoutError`). El *timeout* de
+Open-Meteo (10 s) es por intento: con 3 reintentos y *backoff*, una petición puede tardar ~45 s antes del 504.
 | `AppError` de la propia API (404, 401, 409…) | el suyo | el suyo | el suyo |
 | Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
 | Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
@@ -265,6 +278,7 @@ ejecuciones antiguas se leen igual (sin explicación ni resumen).
 ### 4.6 Configuración (`.env`)
 
 `DATASET_PATH`, `DATABASE_URL`, `MODEL_PATH`, `REPORTS_DIR`, `AI_PROVIDER` (`mock` por defecto | `nvidia`),
+`AI_MOCK_MODE` (`ok` por defecto | `down` | `timeout`; solo con el mock: provoca los fallos del proveedor sin red),
 `NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`. Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
 configuración es inválida (exit code `2`).
 

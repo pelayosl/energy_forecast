@@ -10,7 +10,10 @@ import pytest
 from dotenv import dotenv_values
 
 from energy_forecast.config import PROJECT_DIR, Settings
-from energy_forecast.domain.errors import ExternalServiceError
+from huggingface_hub.errors import InferenceTimeoutError
+from pydantic import ValidationError as PydanticValidationError
+
+from energy_forecast.domain.errors import ExternalServiceError, ExternalTimeoutError
 from energy_forecast.domain.models import ForecastSummary
 from energy_forecast.infrastructure.ai_client import (
     MAX_TOKENS,
@@ -104,6 +107,30 @@ def test_mock_client_identifies_itself():
     assert client.model is None
 
 
+# AI_MOCK_MODE (course E2E II B2): provoke the provider failures without network or keys
+
+
+def test_mock_mode_ok_explains():
+    assert MockClient(mode="ok").explain(make_summary()) == MockClient().explain(make_summary())
+
+
+def test_mock_mode_down_raises_an_upstream_error_that_is_not_a_timeout():
+    with pytest.raises(ExternalServiceError, match="AI_MOCK_MODE=down") as raised:
+        MockClient(mode="down").explain(make_summary())
+
+    assert not isinstance(raised.value, ExternalTimeoutError)
+
+
+def test_mock_mode_timeout_raises_a_timeout_at_once():
+    with pytest.raises(ExternalTimeoutError, match="AI_MOCK_MODE=timeout"):
+        MockClient(mode="timeout").explain(make_summary())
+
+
+def test_unknown_mock_mode_is_rejected():
+    with pytest.raises(ValueError, match="mode"):
+        MockClient(mode="slow")
+
+
 # ---------------------------------------------------------------- get_client
 
 
@@ -112,6 +139,25 @@ def test_get_client_defaults_to_mock(mock_settings):
 
     assert isinstance(client, MockClient)
     assert client.name == "mock"
+
+
+@pytest.mark.parametrize("mode", ["down", "timeout"])
+def test_get_client_passes_the_mock_mode(mode):
+    client = get_client(Settings(_env_file=None, ai_mock_mode=mode))
+
+    with pytest.raises(ExternalServiceError, match=f"AI_MOCK_MODE={mode}"):
+        client.explain(make_summary())
+
+
+def test_mock_mode_is_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("AI_MOCK_MODE", "timeout")
+
+    assert Settings(_env_file=None).ai_mock_mode == "timeout"
+
+
+def test_invalid_mock_mode_fails_the_settings():
+    with pytest.raises(PydanticValidationError, match="ai_mock_mode"):
+        Settings(_env_file=None, ai_mock_mode="slow")
 
 
 def test_get_client_unsupported_provider_raises(mock_settings):
@@ -185,14 +231,13 @@ def test_nvidia_reasoning_block_is_removed():
 @pytest.mark.parametrize(
     ("fake_options", "message"),
     [
-        ({"error": TimeoutError("read timed out")}, "request failed"),
         ({"error": RuntimeError("429 Too Many Requests")}, "429"),
         ({"content": None}, "empty explanation"),
         ({"content": "   "}, "empty explanation"),
         ({"content": "The system peaked", "finish_reason": "length"}, "cut off"),
         ({"choices": False}, "no choices"),
     ],
-    ids=["timeout", "http-error", "none", "blank", "cut-off", "no-choices"],
+    ids=["http-error", "none", "blank", "cut-off", "no-choices"],  # timeouts: their own test (504)
 )
 def test_nvidia_failures_raise_external_service_error(fake_options, message):
     client, _ = nvidia_client(**fake_options)
@@ -223,6 +268,40 @@ def test_mock_explanation_without_model_error():
     text = MockClient().explain(make_summary(model_mae_mw=None))
 
     assert "model error" not in text and "None" not in text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [InferenceTimeoutError("Inference call timed out: https://integrate.api.nvidia.com/v1/chat/completions"),
+     TimeoutError("timed out")],
+    ids=["huggingface-hub", "builtin"],
+)
+def test_nvidia_timeout_raises_external_timeout_error(error):
+    client, _ = nvidia_client(error=error)
+
+    with pytest.raises(ExternalTimeoutError, match="did not answer within 20 s"):
+        client.explain(make_summary())
+
+
+def test_nvidia_timeout_found_in_the_exception_chain():
+    try:
+        raise TimeoutError("read timed out")
+    except TimeoutError as cause:
+        wrapper = RuntimeError("request failed")
+        wrapper.__cause__ = cause
+    client, _ = nvidia_client(error=wrapper)
+
+    with pytest.raises(ExternalTimeoutError):
+        client.explain(make_summary())
+
+
+def test_nvidia_http_error_is_not_a_timeout():
+    client, _ = nvidia_client(error=RuntimeError("429 Too Many Requests"))
+
+    with pytest.raises(ExternalServiceError) as raised:
+        client.explain(make_summary())
+
+    assert not isinstance(raised.value, ExternalTimeoutError)
 
 
 def test_nvidia_http_error_includes_the_status_code():

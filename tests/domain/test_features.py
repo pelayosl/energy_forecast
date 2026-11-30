@@ -14,6 +14,7 @@ from energy_forecast.domain.features import (
     add_rolling_features,
     build_inference_frame,
     build_training_frame,
+    check_history,
 )
 from energy_forecast.domain.schema import HORIZON_HOURS, MIN_HISTORY_HOURS, WEATHER_COLUMNS
 from energy_forecast.domain.validator import validate_observations
@@ -279,6 +280,38 @@ def test_inference_frame_with_unknown_demand_at_origin_raises(observations, weat
 
     with pytest.raises(InsufficientHistoryError):
         build_inference_frame(frame, weather_forecast_24h, FORECAST_ORIGIN)
+
+
+def test_check_history_accepts_enough_history(observations):
+    check_history(observations, FORECAST_ORIGIN)  # no exception
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["too-short", "unknown-demand-at-origin", "origin-after-the-data", "empty"],
+)
+def test_check_history_raises_the_same_cases_as_the_inference_frame(observations, case):
+    origin = FORECAST_ORIGIN
+    frame = observations.copy()
+    if case == "too-short":
+        frame = frame.tail(MIN_HISTORY_HOURS - 1)
+    elif case == "unknown-demand-at-origin":
+        frame.loc[frame["time_utc"] == origin, "load_mw"] = np.nan
+    elif case == "origin-after-the-data":
+        origin = FORECAST_ORIGIN + pd.Timedelta(hours=1)
+    else:
+        frame = frame.iloc[0:0]
+
+    with pytest.raises(InsufficientHistoryError, match="Need"):
+        check_history(frame, origin)
+
+
+def test_check_history_ignores_rows_after_the_origin(observations):
+    """Later rows cannot make up for missing history before the origin."""
+    origin = FORECAST_ORIGIN - pd.Timedelta(hours=OBSERVATIONS_HOURS - MIN_HISTORY_HOURS + 1)
+
+    with pytest.raises(InsufficientHistoryError):
+        check_history(observations, origin)
 
 
 def test_inference_frame_with_incomplete_weather_raises(observations, weather_forecast_24h):
