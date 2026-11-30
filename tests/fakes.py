@@ -26,6 +26,7 @@ from energy_forecast.infrastructure.repositories import (
     RUN_FINAL_STATUSES,
     RUN_KINDS,
     RUN_STATUS_RUNNING,
+    SavedForecast,
 )
 
 
@@ -94,10 +95,12 @@ class InMemoryPredictionRepository:
 
     def __init__(self) -> None:
         self.saved: list[Forecast] = []
+        self.summaries: list[ForecastSummary | None] = []
         self._created_at: list[pd.Timestamp] = []
 
-    def save(self, forecast: Forecast) -> str:
+    def save(self, forecast: Forecast, summary: ForecastSummary | None = None) -> str:
         self.saved.append(forecast)
+        self.summaries.append(summary)
         self._created_at.append(pd.Timestamp("2026-01-01", tz="UTC") + pd.Timedelta(seconds=len(self.saved)))
         return f"prediction-{len(self.saved)}"
 
@@ -109,6 +112,15 @@ class InMemoryPredictionRepository:
 
     def latest(self) -> Forecast | None:
         return self.saved[-1] if self.saved else None
+
+    def latest_run(self, origin: datetime | None = None) -> SavedForecast | None:
+        for number in range(len(self.saved), 0, -1):
+            forecast = self.saved[number - 1]
+            if origin is None or _as_utc(forecast.origin) == _as_utc(origin):
+                return SavedForecast(
+                    run_id=f"prediction-{number}", forecast=forecast, summary=self.summaries[number - 1]
+                )
+        return None
 
     def _index(self, run_id: str) -> int:
         number = run_id.removeprefix("prediction-")

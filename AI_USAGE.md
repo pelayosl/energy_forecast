@@ -231,3 +231,40 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
   `/history` 422 con ventana de 59 días; `/model` con las métricas reales (MAE HGB 640). El diff es de ~350 líneas
   sin tests, por encima del objetivo de 300: se entrega en dos commits.
 - **PR:** _(la de la fase 1)_
+
+### 2026-11-30 — Paso 1.3b: `POST /explain` desde el resumen guardado
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `fastapi`, `code-review` (dos pasadas).
+- **Objetivo:** pedir una explicación nueva para una previsión ya guardada, sin *fallback* silencioso al mock, para
+  que un fallo del proveedor se vea (demo de fallo controlado).
+- **Prompts / proceso:** plan aprobado (solo `{origin}`, nunca un `Forecast` enviado por el cliente) → tests primero
+  → implementación → review → el usuario preguntó por qué hacía falta volver a pedir el tiempo y eligió la opción A
+  → reimplementación → segunda review → prueba real con uvicorn.
+- **Diseño inicial rechazado tras la review (error de diseño del agente):** `/explain` reconstruía el resumen
+  volviendo a pedir a Open-Meteo el tiempo del periodo (el resumen necesita la temperatura media) y cargando el
+  modelo para su MAE. Consecuencias: 502 para previsiones de más de ~3 meses aunque estén guardadas, el mismo 502 si
+  falla Open-Meteo o el proveedor de IA, una temperatura que podía no ser la que usó el modelo, y un 500 si el fichero
+  del modelo estaba dañado. La causa era que `forecast()` calculaba el resumen y lo tiraba.
+- **Aceptado (opción A del usuario):** cada previsión guarda su `ForecastSummary` (JSON, tabla `forecast_summaries`;
+  tabla propia porque `init_schema` crea tablas pero no añade columnas a la `forecasts` ya existente), también con
+  `explain=false`; `/explain` lo reutiliza: no llama a Open-Meteo ni carga el modelo (28 ms frente a 195 ms en local) y
+  el texto cita las cifras con las que se predijo. `PredictionRepository.latest_run(origin)` → `SavedForecast`
+  (`run_id`, previsión, resumen); errores de dominio `ForecastNotFoundError` (404) y `SummaryNotStoredError` (409, para
+  ejecuciones anteriores a los resúmenes); `ExplainRequest` / `ExplainResponse` (con `origin`); tipo `Origin` común con
+  `/forecast`.
+- **Segunda review (3 hallazgos, corregidos):** con el resumen siempre calculado, `explain=false` podía fallar si el
+  tiempo no traía temperatura (antes funcionaba): ahora se guarda sin resumen y se avisa en el log; un resumen guardado
+  con una forma antigua de `ForecastSummary` habría roto `/forecast/latest`: ahora se lee como ausente (409 en
+  `/explain`); la fila de `/explain` del plan no tenía `origin` ni el 409.
+- **Rechazados / pospuestos (aceptados por el usuario):** sin token ni límite de uso en `POST /explain` y
+  `POST /forecast` (gastan cuota de NVIDIA) → anotado en el paso 6.4; `/explain` no se registra en `pipeline_runs` →
+  decidir en el 2.2; dos `/explain` simultáneos sobre la misma previsión: gana el último (documentado, sin bloqueo).
+  También se corrigió el plan, que decía «503 si el proveedor cae» en `/explain` cuando el contrato es 502.
+- **Errores del agente:** un test llamaba a un helper que no existía (`predictions_from_another_model`), otro tenía un
+  parámetro y un *fixture* sobrantes; las ediciones mezclaban finales de línea CRLF/LF y hacían que el diff pareciera
+  el doble de grande: se restauraron los finales originales de las líneas sin cambios.
+- **Verificación:** `pytest -q` 493 passed, cobertura 98 %; uvicorn contra `data/energy.db`: la tabla nueva se creó
+  sola, `POST /forecast` con `explain=false` + `POST /explain` → 200 con el texto guardado y una sola llamada a
+  Open-Meteo (la de la previsión), 404 para un origen sin previsión, 422 con un `Forecast` en el cuerpo. ~240 líneas
+  sin tests.
+- **PR:** _(la de la fase 1)_

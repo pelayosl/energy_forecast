@@ -16,6 +16,7 @@ OBSERVATIONS_TABLE = "observations"
 PREDICTIONS_TABLE = "predictions"
 PIPELINE_RUNS_TABLE = "pipeline_runs"
 FORECASTS_TABLE = "forecasts"
+FORECAST_SUMMARIES_TABLE = "forecast_summaries"
 
 metadata = MetaData()
 
@@ -54,6 +55,16 @@ forecasts = Table(
     # Text, not String(n): both come from configuration, and Postgres would reject a longer model id
     Column("provider", Text, nullable=True),
     Column("ai_model", Text, nullable=True),
+)
+
+# The `ForecastSummary` each run was explained from (JSON), so `/explain` can write a new text from the same
+# figures without calling Open-Meteo again. Its own table (not a column of `forecasts`): `init_schema` creates
+# missing tables but cannot add columns to the `forecasts` table that existing databases already have.
+forecast_summaries = Table(
+    FORECAST_SUMMARIES_TABLE,
+    metadata,
+    Column("run_id", String(32), primary_key=True),
+    Column("summary", Text, nullable=False),
 )
 
 pipeline_runs = Table(

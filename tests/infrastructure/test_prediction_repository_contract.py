@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from energy_forecast.domain.models import Forecast, HourlyPrediction
+from energy_forecast.domain.models import Forecast, ForecastSummary, HourlyPrediction
 from energy_forecast.domain.schema import HORIZON_HOURS
 from energy_forecast.infrastructure.db import create_db_engine, init_schema
 from energy_forecast.infrastructure.repositories import PREDICTION_COLUMNS, SqlPredictionRepository
@@ -124,3 +124,76 @@ def test_latest_times_are_utc(repo):
 
     assert latest.origin.utcoffset() == timedelta(0)
     assert all(p.time_utc.utcoffset() == timedelta(0) for p in latest.predictions)
+
+
+def test_latest_run_without_forecasts_is_none(repo):
+    assert repo.latest_run() is None
+    assert repo.latest_run(ORIGIN) is None
+
+
+def test_latest_run_gives_the_run_id_to_store_an_explanation(repo):
+    run_id = repo.save(make_forecast())
+
+    saved = repo.latest_run()
+
+    assert saved.run_id == run_id
+    assert saved.forecast == make_forecast()
+
+
+def test_latest_run_for_an_origin_skips_newer_runs_of_other_origins(repo):
+    wanted = repo.save(make_forecast(model_version="first-of-origin"))
+    rerun = repo.save(make_forecast(model_version="rerun-of-origin"))
+    repo.save(make_forecast(origin=ORIGIN + timedelta(hours=1)))
+
+    saved = repo.latest_run(ORIGIN)
+
+    assert saved.run_id == rerun != wanted  # the latest run of that origin
+    assert saved.forecast.model_version == "rerun-of-origin"
+
+
+def test_latest_run_for_an_origin_without_runs_is_none(repo):
+    repo.save(make_forecast())
+
+    assert repo.latest_run(ORIGIN - timedelta(hours=1)) is None
+
+
+def make_summary() -> ForecastSummary:
+    madrid = timezone(timedelta(hours=1))
+    start = ORIGIN.astimezone(madrid) + timedelta(hours=1)
+    return ForecastSummary(
+        period_start_local=start,
+        period_end_local=start + timedelta(hours=HORIZON_HOURS - 1),
+        peak_time_local=start + timedelta(hours=20),
+        peak_mw=30_024.0,
+        valley_time_local=start + timedelta(hours=3),
+        valley_mw=30_001.0,
+        mean_mw=30_012.5,
+        change_vs_last_week_pct=-3.4,
+        mean_temperature_c=11.2,
+        is_holiday=False,
+        is_weekend=True,
+        model_mae_mw=640.0,
+    )
+
+
+def test_the_summary_saved_with_a_run_is_returned_unchanged(repo):
+    repo.save(make_forecast(), make_summary())
+
+    saved = repo.latest_run()
+
+    assert saved.summary == make_summary()
+    assert saved.summary.period_start_local.utcoffset() == timedelta(hours=1)  # local times keep their offset
+
+
+def test_a_run_saved_without_summary_has_none(repo):
+    repo.save(make_forecast())
+
+    assert repo.latest_run().summary is None
+
+
+def test_saving_an_explanation_keeps_the_summary(repo):
+    run_id = repo.save(make_forecast(), make_summary())
+
+    repo.save_explanation(run_id, "Text.", provider="mock", ai_model=None)
+
+    assert repo.latest_run().summary == make_summary()

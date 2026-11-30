@@ -7,7 +7,7 @@ Responses that already are domain contracts reuse them: `Forecast` (`/forecast`,
 from datetime import datetime, timezone
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict
 
 # Outside these years pandas cannot hold the timestamps (and `astimezone` overflows near year 1): a 422, not a 500.
 # Generous on purpose: the data window itself is checked by the services (`insufficient_history`, `/history` limits).
@@ -32,20 +32,37 @@ class HealthResponse(BaseModel):
     ts: datetime
 
 
+def _on_the_hour(origin: datetime) -> datetime:
+    """Checked in UTC (after `_to_utc`), so `10:00+05:30` is caught."""
+    if (origin.minute, origin.second, origin.microsecond) != (0, 0, 0):
+        raise ValueError("origin must be on the hour (in UTC)")
+    return origin
+
+
+# The origin of a forecast: UTC and on the hour
+Origin = Annotated[UtcDatetime, AfterValidator(_on_the_hour)]
+
+
 class ForecastRequest(BaseModel):
     # Unknown fields are a 422: a typo such as `explian` must not be silently ignored
     model_config = ConfigDict(extra="forbid")
 
-    origin: UtcDatetime | None = None  # last known hour; `None` = the last hour with demand in the database
+    origin: Origin | None = None  # last known hour; `None` = the last hour with demand in the database
     explain: bool = True
 
-    @field_validator("origin")
-    @classmethod
-    def origin_on_the_hour(cls, origin: datetime | None) -> datetime | None:
-        """Checked once in UTC (`UtcDatetime` runs first), so `10:00+05:30` is caught."""
-        if origin is not None and (origin.minute, origin.second, origin.microsecond) != (0, 0, 0):
-            raise ValueError("origin must be on the hour (in UTC)")
-        return origin
+
+class ExplainRequest(BaseModel):
+    """Only an origin: the forecast to explain is always the stored one, never numbers sent by the client."""
+    model_config = ConfigDict(extra="forbid")
+
+    origin: Origin | None = None  # `None` = the latest stored forecast
+
+
+class ExplainResponse(BaseModel):
+    origin: datetime  # which stored forecast was explained (useful when the request had no origin)
+    explanation: str
+    provider: str
+    ai_model: str | None
 
 
 class ErrorDetail(BaseModel):

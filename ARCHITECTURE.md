@@ -171,6 +171,17 @@ no escriben ni llaman a servicios externos, así que siguen funcionando con Open
 | `GET /history?start&end` | `History`: `{start, end, hours: [{time_utc, load_mw, predicted_mw}]}` | 422 si `start > end` o la ventana supera 31 días |
 | `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
 
+**`POST /explain`** (`ExplainRequest` / `ExplainResponse`): `{"origin": datetime | null}` (sin cuerpo = la última
+previsión guardada) → `{origin, explanation, provider, ai_model}`. Explica una previsión **ya guardada** (nunca
+números enviados por el cliente, para que el LLM no «explique» datos inventados) a partir del `ForecastSummary`
+guardado con ella, y sustituye la explicación guardada. Así no llama a Open-Meteo ni carga el modelo: el texto
+cita las mismas cifras (temperatura, MAE del modelo que la hizo) que se usaron al predecir, y sirve para previsiones
+antiguas. A diferencia de `/forecast`, **no hay *fallback* al mock**: un fallo del proveedor es 502 `upstream_error`
+(504 si es *timeout*) y la explicación anterior se conserva, para que el fallo se vea en la demo. 404 `not_found` si
+no hay previsión para ese origen; 409 `summary_not_stored` si se guardó antes de que existieran los resúmenes (basta
+un `POST /forecast` nuevo). Dos `/explain` simultáneos sobre la misma previsión: gana el último (aceptado; no hay
+bloqueo).
+
 En `/history`, `end` por defecto es la última hora con demanda conocida y `start`, una semana antes; las fechas sin
 zona son UTC (igual que `origin`). Cada hora lleva la demanda real (o `null`) y la predicción **más reciente** para
 ella (`null` si no hay): si varias ejecuciones predijeron la misma hora, gana la de origen más reciente (menor
@@ -242,12 +253,14 @@ infraestructura.
 |---|---|---|---|
 | `observations` | `time_utc` (PK), `load_mw` (nullable), variables meteo, indicadores | Ingesta | Entrenamiento, previsión, monitorización, `/history` |
 | `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history`, `/forecast/latest` |
-| `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción) | `/forecast/latest` |
+| `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción); `/explain` sustituye la explicación | `/forecast/latest` |
+| `forecast_summaries` | `run_id` (PK), `summary` (JSON de `ForecastSummary`, horas locales con su desfase) | Previsión (siempre, también con `explain=false`) | `/explain` |
 | `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Los CLIs | `/pipeline/status` |
 
 Cada previsión **añade** filas: nada se sobrescribe, porque la monitorización compara después cada predicción con
-la demanda real. `forecasts` llegó en el P. III: `init_schema` crea las tablas que falten, así que una BD anterior
-la recibe sin migración, y sus ejecuciones antiguas se leen igual (sin explicación).
+la demanda real. `forecasts` y `forecast_summaries` llegaron en el P. III: `init_schema` crea las tablas que falten
+(no añade columnas, por eso el resumen va en su propia tabla), así que una BD anterior las recibe sin migración y sus
+ejecuciones antiguas se leen igual (sin explicación ni resumen).
 
 ### 4.6 Configuración (`.env`)
 

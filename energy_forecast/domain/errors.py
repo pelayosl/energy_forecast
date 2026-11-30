@@ -27,3 +27,11 @@ class ExternalServiceError(Exception):
 
 class ExternalTimeoutError(ExternalServiceError):
     '''An external service did not answer in time'''
+
+
+class ForecastNotFoundError(Exception):
+    '''There is no stored forecast for the requested origin (or none at all)'''
+
+
+class SummaryNotStoredError(Exception):
+    '''The stored forecast has no saved summary to explain it from (saved before summaries were stored)'''

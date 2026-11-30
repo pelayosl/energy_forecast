@@ -4,7 +4,14 @@ from datetime import timedelta
 
 import pytest
 
-from energy_forecast.domain.errors import ExternalServiceError, InsufficientHistoryError, ModelNotFoundError
+from energy_forecast.domain.errors import (
+    ExternalServiceError,
+    ExternalTimeoutError,
+    ForecastNotFoundError,
+    InsufficientHistoryError,
+    ModelNotFoundError,
+    SummaryNotStoredError,
+)
 from energy_forecast.domain.schema import HORIZON_HOURS, MIN_HISTORY_HOURS
 from energy_forecast.domain.validator import validate_observations
 from energy_forecast.infrastructure.model_store import StoredModel
@@ -251,3 +258,132 @@ def test_an_unexpected_error_while_explaining_saves_nothing(observations, weathe
 
     assert predictions.saved == []  # all or nothing: never a run without its explanation
     assert [run["status"] for run in runs.runs.values()] == ["error"]
+
+
+# --- explain: a new explanation for a stored forecast (`POST /explain`)
+
+
+class _TimingOutAIClient:
+    name = "nvidia"
+    model = "fake/model"
+
+    def explain(self, summary):
+        raise ExternalTimeoutError("NVIDIA API did not answer in 30 s")
+
+
+def _service_with(observations, weather, store, predictions, runs, ai_client) -> ForecastService:
+    return ForecastService(observations, weather, store, predictions, runs, ai_client=ai_client)
+
+
+def test_every_forecast_stores_its_summary_even_without_explanation(service, predictions):
+    forecast = service.forecast(explain=False)
+
+    summary = predictions.latest_run().summary
+    assert summary is not None
+    assert summary.peak_mw == round(max(p.predicted_mw for p in forecast.predictions))
+    assert summary.model_mae_mw == 640  # the MAE of the model that made it, from SAVED_METRICS
+
+
+def test_the_stored_summary_is_the_one_the_explanation_was_written_from(observations, weather, store, predictions,
+                                                                       runs):
+    ai_client = FakeAIClient()
+
+    _service_with(observations, weather, store, predictions, runs, ai_client).forecast()
+
+    assert predictions.latest_run().summary == ai_client.summaries[0]
+
+
+def test_explain_the_latest_forecast_stores_the_new_text(observations, weather, store, predictions, runs):
+    _service_with(observations, weather, store, predictions, runs, None).forecast(explain=False)
+    ai_client = FakeAIClient("Fresh explanation.")
+
+    explained = _service_with(observations, weather, store, predictions, runs, ai_client).explain()
+
+    assert (explained.explanation, explained.provider, explained.ai_model) == ("Fresh explanation.", "nvidia",
+                                                                              "fake/model")
+    assert predictions.latest() == explained
+
+
+def test_explain_reuses_the_stored_summary_without_any_external_call(observations, weather, store, predictions,
+                                                                    runs):
+    _service_with(observations, weather, store, predictions, runs, None).forecast(explain=False)
+    stored_summary = predictions.latest_run().summary
+    failing_weather = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo answered 500"))
+    ai_client = FakeAIClient()
+
+    # Open-Meteo down and no model: neither is needed to explain a stored forecast
+    _service_with(observations, failing_weather, FakeModelStore(), predictions, runs, ai_client).explain()
+
+    assert ai_client.summaries == [stored_summary]
+    assert failing_weather.origins == []
+
+
+def test_explain_a_given_origin(observations, weather, store, predictions, runs):
+    service = _service_with(observations, weather, store, predictions, runs, FakeAIClient("Text."))
+    earlier = FORECAST_ORIGIN - timedelta(hours=24)
+    service.forecast(origin=earlier, explain=False)
+    service.forecast(explain=False)  # a newer forecast that must not be the one explained
+
+    explained = service.explain(earlier)
+
+    assert explained.origin == earlier
+    assert predictions.saved[0].explanation == "Text."
+    assert predictions.saved[1].explanation is None
+
+
+def test_explain_a_forecast_stored_without_a_summary_raises(service, predictions):
+    forecast = service.forecast(explain=False)
+    predictions.save(forecast)  # like a run saved before summaries were stored: no summary
+
+    with pytest.raises(SummaryNotStoredError, match="POST /forecast"):
+        service.explain()
+
+
+def test_explain_without_a_stored_forecast_raises(service):
+    with pytest.raises(ForecastNotFoundError, match="POST /forecast"):
+        service.explain()
+
+
+def test_explain_an_origin_without_a_forecast_raises(service):
+    service.forecast(explain=False)
+
+    with pytest.raises(ForecastNotFoundError, match="origin"):
+        service.explain(FORECAST_ORIGIN - timedelta(hours=5))
+
+
+@pytest.mark.parametrize(
+    ("ai_client", "error"),
+    [(FailingAIClient(), ExternalServiceError), (_TimingOutAIClient(), ExternalTimeoutError)],
+)
+def test_explain_never_falls_back_to_the_mock(observations, weather, store, predictions, runs, ai_client, error):
+    _service_with(observations, weather, store, predictions, runs, FakeAIClient("Old text.")).forecast()
+
+    with pytest.raises(error):
+        _service_with(observations, weather, store, predictions, runs, ai_client).explain()
+
+    assert predictions.latest().explanation == "Old text."  # the stored explanation is kept
+
+
+def test_a_forecast_without_explanation_is_saved_even_if_its_summary_cannot_be_built(
+    observations, weather_forecast_24h, store, predictions, runs
+):
+    no_temperature = FakeWeatherForecastClient(weather_forecast_24h.assign(temperature_2m=float("nan")))
+    service = ForecastService(observations, no_temperature, store, predictions, runs)
+
+    forecast = service.forecast(explain=False)
+
+    saved = predictions.latest_run()
+    assert saved.forecast == forecast
+    assert saved.summary is None  # `/explain` will answer 409 for it
+
+
+def test_with_explanation_a_summary_that_cannot_be_built_fails_the_forecast(
+    observations, weather_forecast_24h, store, predictions, runs
+):
+    no_temperature = FakeWeatherForecastClient(weather_forecast_24h.assign(temperature_2m=float("nan")))
+    service = ForecastService(observations, no_temperature, store, predictions, runs)
+
+    with pytest.raises(ValueError, match="temperature"):
+        service.forecast()
+
+    assert predictions.saved == []

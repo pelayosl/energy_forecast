@@ -11,11 +11,13 @@ from energy_forecast.domain.models import Forecast, HourlyPrediction
 from energy_forecast.domain.schema import HORIZON_HOURS, REQUIRED_COLUMNS
 from energy_forecast.domain.validator import validate_observations
 from energy_forecast.infrastructure.db import (
+    FORECAST_SUMMARIES_TABLE,
     FORECASTS_TABLE,
     OBSERVATIONS_TABLE,
     PIPELINE_RUNS_TABLE,
     PREDICTIONS_TABLE,
     create_db_engine,
+    forecast_summaries,
     init_schema,
     pipeline_runs,
     predictions,
@@ -269,10 +271,11 @@ def test_init_schema_adds_the_forecasts_table_to_an_existing_database(tmp_path):
 
     init_schema(engine)
 
-    assert FORECASTS_TABLE in inspect(engine).get_table_names()
-    latest = SqlPredictionRepository(engine).latest()  # runs without a `forecasts` row are still found
-    assert latest.model_version == "hgb-old"
-    assert latest.explanation is None
+    assert {FORECASTS_TABLE, FORECAST_SUMMARIES_TABLE} <= set(inspect(engine).get_table_names())
+    saved = SqlPredictionRepository(engine).latest_run()  # runs without a `forecasts` row are still found
+    assert saved.forecast.model_version == "hgb-old"
+    assert saved.forecast.explanation is None
+    assert saved.summary is None
     engine.dispose()
 
 
@@ -326,3 +329,15 @@ def test_finish_unknown_run_raises(engine):
 
 def test_get_unknown_run_is_none(engine):
     assert SqlPipelineRunRepository(engine).get("does-not-exist") is None
+
+
+def test_a_stored_summary_with_an_old_shape_is_read_as_missing(engine):
+    repo = SqlPredictionRepository(engine)
+    run_id = repo.save(make_forecast())
+    with engine.begin() as connection:  # a summary saved by an older `ForecastSummary` (other fields)
+        connection.execute(forecast_summaries.insert().values(run_id=run_id, summary='{"peak": 1}'))
+
+    saved = repo.latest_run()
+
+    assert saved.summary is None
+    assert repo.latest() is not None  # the forecast itself is still readable

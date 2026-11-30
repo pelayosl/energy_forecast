@@ -17,8 +17,10 @@ from energy_forecast.api.schemas import ErrorDetail, ErrorResponse
 from energy_forecast.domain.errors import (
     ExternalServiceError,
     ExternalTimeoutError,
+    ForecastNotFoundError,
     InsufficientHistoryError,
     ModelNotFoundError,
+    SummaryNotStoredError,
     ValidationError,
 )
 from energy_forecast.logging_config import get_logger
@@ -55,6 +57,8 @@ class _DomainErrorMapping:
 DOMAIN_ERRORS: dict[type[Exception], _DomainErrorMapping] = {
     ValidationError: _DomainErrorMapping(422, "validation_error", None),
     InsufficientHistoryError: _DomainErrorMapping(422, "insufficient_history", None),
+    ForecastNotFoundError: _DomainErrorMapping(404, "not_found", None),
+    SummaryNotStoredError: _DomainErrorMapping(409, "summary_not_stored", None),
     ModelNotFoundError: _DomainErrorMapping(503, "model_unavailable", "No trained model is available"),
     ExternalServiceError: _DomainErrorMapping(502, "upstream_error", "An external service failed"),
     ExternalTimeoutError: _DomainErrorMapping(504, "upstream_timeout", "An external service did not answer in time"),
