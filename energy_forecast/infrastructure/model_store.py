@@ -3,10 +3,14 @@
 `model.joblib` holds everything needed to predict (model, version, metrics, sklearn version), so
 `load` never mixes a model with the metrics of another one. `metrics.json` is a readable copy of the
 metrics for people, the README and the dashboard.
+
+`JoblibModelStore.load` keeps the loaded model in memory and reads the file again only when it changes (another
+`train`, even in another process), so the API pays the ~200 ms of unpickling once per model, not per request.
 """
 
 import json
 import os
+import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,7 +46,10 @@ class ModelStore(Protocol):
         """Saves the model and its metrics; returns the assigned version (`<name>-<UTC timestamp>`)."""
 
     def load(self) -> StoredModel:
-        """Loads the last saved model; raises `ModelNotFoundError` if there is none."""
+        """Loads the last saved model; raises `ModelNotFoundError` if there is none.
+
+        The returned object may be shared with other callers: treat it (and its `metrics`) as read-only.
+        """
 
 
 def _utc_now() -> datetime:
@@ -67,6 +74,10 @@ class JoblibModelStore:
         self._model_path = Path(model_path)
         self._metrics_path = Path(metrics_path)
         self._clock = clock  # injectable so tests get predictable versions
+        # Cache: the loaded model and the identity of the file it came from (see `_file_key`)
+        self._cached: StoredModel | None = None
+        self._cached_key: tuple[int, int, int] | None = None
+        self._lock = threading.Lock()  # API routes run in a thread pool: load a changed file once, not N times
 
     def save(self, model: BaseEstimator, name: str, metrics: dict[str, Any]) -> str:
         """`metrics` must be JSON-serialisable once converted (Pydantic models, datetimes and tuples are fine).
@@ -86,8 +97,25 @@ class JoblibModelStore:
         return version
 
     def load(self) -> StoredModel:
-        if not self._model_path.exists():
-            raise ModelNotFoundError(f"No trained model in {self._model_path}: run `train` first")
+        with self._lock:
+            key = self._file_key()
+            if self._cached is None or key != self._cached_key:
+                self._cached = self._read()  # if it raises, the old cache stays but its key no longer matches
+                self._cached_key = key
+            return self._cached
+
+    def _file_key(self) -> tuple[int, int, int]:
+        """Changes whenever the file is replaced: `save` writes a temporary file and renames it, so the inode (file
+        index on Windows) changes too, not only the modification time. Limit: a file rewritten in place by something
+        else, with the same size, within the filesystem's time resolution, would keep the cached model until a
+        restart; only `save` (or `train`) should write `model.joblib`."""
+        try:
+            stat = self._model_path.stat()
+        except FileNotFoundError:
+            raise ModelNotFoundError(f"No trained model in {self._model_path}: run `train` first") from None
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+    def _read(self) -> StoredModel:
         try:
             payload = joblib.load(self._model_path)
         except Exception as exc:  # pickle can fail in many ways (truncated file, missing class, ...)
