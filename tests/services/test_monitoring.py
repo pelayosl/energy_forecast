@@ -183,9 +183,23 @@ def test_pipeline_status_shows_the_last_run_of_each_kind(service, runs):
     assert status.last["ingest"].run_id == latest_ingest
     assert status.last["train"].run_id == failed_train
     assert status.last["train"].status == "error"
-    assert status.last["train"].error == "ModelNotFoundError: no data"
+    assert status.last["train"].error == "ModelNotFoundError"  # only the type: the message stays in the logs
     assert status.last["forecast"] is None
     assert [run.run_id for run in status.runs] == [failed_train, latest_ingest, "run-1"]
+
+
+@pytest.mark.parametrize("stored, shown", [
+    (r"FileNotFoundError: [Errno 2] No such file or directory: 'C:\Users\someone\data\x.csv'",
+     "FileNotFoundError"),
+    ("SchemaError: missing columns: load_mw", "SchemaError"),
+    ("sqlalchemy.exc.OperationalError: (sqlite3.OperationalError) unable to open database file", "OperationalError"),
+    (r"C:\secret\path has no type", "error"),
+    ("", "error"),
+])
+def test_pipeline_status_shows_only_the_error_type(service, runs, stored, shown):
+    finished_run(runs, "ingest", status="error", error=stored)
+
+    assert service.pipeline_status().last["ingest"].error == shown
 
 
 def test_pipeline_status_filters_the_list_but_not_the_last_runs(service, runs):

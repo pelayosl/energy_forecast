@@ -1,7 +1,9 @@
 """Use cases: live error of the stored forecasts against the real demand ingested afterwards (`/metrics`) and
 the latest pipeline runs (`/pipeline/status`)."""
 
+import re
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from energy_forecast.domain.errors import ModelNotFoundError, ValidationError
 from energy_forecast.domain.evaluation import best_model_test_mae
@@ -20,6 +22,20 @@ DEFAULT_DAYS = 7
 MAX_DAYS = 90  # 2160 hours: a quarter of daily runs, still one cheap query
 DEFAULT_RUNS = 20
 MAX_RUNS = 100
+_ERROR_TYPE = re.compile(r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)")  # optionally dotted Python name
+
+
+def _public_run(run: dict[str, Any]) -> PipelineRun:
+    """The run as the API shows it: `error` keeps only the exception type of the stored `<Type>: <message>`.
+
+    Messages can carry local paths or internal details (e.g. the path of a missing CSV) and the endpoint has
+    no authentication; the full text stays in the database and in the logs, which name the same `run_id`.
+    """
+    error = run["error"]
+    if error is not None:
+        match = _ERROR_TYPE.fullmatch(error.split(": ", 1)[0].strip())
+        error = match.group(1) if match else "error"
+    return PipelineRun(**{**run, "error": error})
 
 
 def _now_on_the_hour() -> datetime:
@@ -69,8 +85,8 @@ class MonitoringService:
             raise ValidationError(f"limit must be between 1 and {MAX_RUNS}, got {limit}")
         last = {run_kind: self._runs.recent(run_kind, limit=1) for run_kind in RUN_KINDS}
         return PipelineStatus(
-            last={run_kind: PipelineRun(**found[0]) if found else None for run_kind, found in last.items()},
-            runs=tuple(PipelineRun(**run) for run in self._runs.recent(kind, limit=limit)),
+            last={run_kind: _public_run(found[0]) if found else None for run_kind, found in last.items()},
+            runs=tuple(_public_run(run) for run in self._runs.recent(kind, limit=limit)),
         )
 
     def _test_mae(self) -> float | None:

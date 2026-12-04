@@ -40,7 +40,7 @@ def test_pipeline_status_lists_the_runs(client, runs):
     ingest = runs.start("ingest")
     runs.finish(ingest, "ok", rows=384)
     train = runs.start("train")
-    runs.finish(train, "error", error="ModelNotFoundError: no data")
+    runs.finish(train, "error", error=r"FileNotFoundError: [Errno 2] No such file: 'C:\Users\someone\x.csv'")
 
     response = client.get("/pipeline/status")
 
@@ -51,7 +51,8 @@ def test_pipeline_status_lists_the_runs(client, runs):
     assert set(body["last"]) == {"ingest", "train", "forecast"}
     assert body["last"]["ingest"]["rows"] == 384
     assert body["last"]["train"]["status"] == "error"
-    assert body["last"]["train"]["error"] == "ModelNotFoundError: no data"
+    assert body["last"]["train"]["error"] == "FileNotFoundError"
+    assert "someone" not in response.text and "x.csv" not in response.text  # no paths or messages leak
     assert body["last"]["forecast"] is None
     assert [run["run_id"] for run in body["runs"]] == [train, ingest]
     assert all(set(run) == RUN_FIELDS for run in body["runs"])

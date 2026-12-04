@@ -193,9 +193,10 @@ tiempo **previsto** y no el observado (primera medida local: 740 MW frente a 640
 forecast}, runs: [PipelineRun]}` con `PipelineRun = {run_id, kind, status, started_at, finished_at, rows, error}`.
 `last` tiene la ejecución más reciente de cada tipo, sea cual sea su estado (`null` si nunca se ejecutó) y no le
 afecta el filtro `kind`; `runs` son las `limit` más recientes (del tipo `kind`, si se da), de la más nueva a la más
-antigua por `started_at`. Una ejecución en curso sale con `status: running` y `finished_at: null`; una fallida, con
-`error` = `<TipoDeExcepción>: <mensaje>` tal como se guardó (puede incluir rutas locales, nunca claves: lo revisa el
-paso 6.4). Sin ejecuciones responde 200 con `null` y lista vacía. No llama a servicios externos. `POST /explain` **no**
+antigua por `started_at` (los empates, sin orden). Una ejecución en curso sale con `status: running` y
+`finished_at: null`; una fallida, con `error` = **solo el tipo de excepción** (p. ej. `FileNotFoundError`): el mensaje
+puede llevar rutas locales o detalles internos y el endpoint no tiene autenticación, así que el texto completo
+(`<Tipo>: <mensaje>`) se queda en `pipeline_runs` y en los logs, que citan el mismo `run_id`. Sin ejecuciones responde 200 con `null` y lista vacía. No llama a servicios externos. `POST /explain` **no**
 se registra como ejecución (decisión del usuario en el paso 2.2): `pipeline_runs` es el registro del *pipeline*
 por lotes, y el estado de las llamadas a la IA lo vigila la comprobación `ai_provider` de `/health` (paso 2.3).
 

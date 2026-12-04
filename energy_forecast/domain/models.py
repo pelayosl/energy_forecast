@@ -144,8 +144,9 @@ RunStatus = Literal["running", "ok", "error"]
 
 
 class PipelineRun(DomainModel):
-    """One row of the run log (`pipeline_runs`). `finished_at` is `None` while `running`; `error` is the
-    `<ExceptionType>: <message>` of a failed run and `None` otherwise."""
+    """One row of the run log (`pipeline_runs`), as the API shows it. `finished_at` is `None` while `running`;
+    `error` is only the exception type of a failed run (e.g. `FileNotFoundError`; its message, which can hold local
+    paths, stays in the database and the logs) and `None` otherwise."""
     run_id: str
     kind: RunKind
     status: RunStatus
