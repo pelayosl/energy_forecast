@@ -5,7 +5,8 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
+from sqlalchemy.exc import OperationalError
 
 from energy_forecast.domain.models import Forecast, HourlyPrediction
 from energy_forecast.domain.schema import HORIZON_HOURS, REQUIRED_COLUMNS
@@ -70,6 +71,29 @@ def test_create_engine_creates_sqlite_folder(tmp_path):
     engine.dispose()
 
     assert db_file.exists()
+
+
+def test_a_read_only_engine_never_creates_the_database(tmp_path):
+    db_file = tmp_path / "nested" / "energy.db"
+    engine = create_db_engine(f"sqlite:///{db_file.as_posix()}", read_only=True)
+
+    with pytest.raises(OperationalError):
+        SqlPipelineRunRepository(engine).recent()
+
+    assert not db_file.parent.exists()
+
+
+def test_a_read_only_engine_reads_but_cannot_write(tmp_path):
+    db_file = tmp_path / "energy.db"
+    writer = create_db_engine(f"sqlite:///{db_file.as_posix()}")
+    init_schema(writer)
+    SqlPipelineRunRepository(writer).start("ingest")
+    reader = create_db_engine(f"sqlite:///{db_file.as_posix()}", read_only=True)
+
+    assert len(SqlPipelineRunRepository(reader).recent()) == 1
+    with pytest.raises(OperationalError, match="readonly"):
+        with reader.begin() as connection:
+            connection.execute(text("DELETE FROM pipeline_runs"))
 
 
 def test_init_schema_creates_tables_and_is_idempotent(engine):

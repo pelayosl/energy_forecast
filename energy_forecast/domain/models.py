@@ -156,6 +156,28 @@ class PipelineRun(DomainModel):
     error: str | None
 
 
+CheckStatus = Literal["ok", "degraded"]
+
+
+class HealthCheck(DomainModel):
+    """One check of `/health`. `detail` is a short fixed text for people (never a raw error message or a path)."""
+    status: CheckStatus
+    detail: str
+
+
+class HealthChecks(DomainModel):
+    model: HealthCheck
+    database: HealthCheck
+    last_pipeline_run: HealthCheck
+    ai_provider: HealthCheck
+
+
+class HealthReport(DomainModel):
+    """`degraded` if any check is."""
+    status: CheckStatus
+    checks: HealthChecks
+
+
 class PipelineStatus(DomainModel):
     """`/pipeline/status`: the last run of each kind (`None` if it never ran) and the latest runs, newest first."""
     last: dict[RunKind, PipelineRun | None]

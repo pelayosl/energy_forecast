@@ -109,3 +109,16 @@
 - Review (6): corregido el orden con empates de `started_at`; rechazados un índice y la lectura en una transacción;
   pospuesto al 2.3 una ejecución que se queda en `running`.
 - Verificación: 619 passed; uvicorn contra `data/energy.db`.
+
+### 2.3 — `/health` con comprobaciones
+- Hecho: cuatro comprobaciones (`model`, `database`, `last_pipeline_run`, `ai_provider`), siempre 200, sin llamadas
+  externas ni rutas en `detail`; `AIStatusRecorder` en memoria que envuelve al cliente de IA.
+- Decisiones del usuario: `ai_provider` desde ese registro en el proceso (ve también los fallos de `/explain`);
+  `degraded` si falla la última ejecución de algún tipo, si la más reciente tiene más de 36 h, si una lleva más de 2 h
+  en `running` o si nunca se ejecutó.
+- Review (9): 6 corregidos: `/health` creaba la carpeta y el fichero SQLite (ahora motor de solo lectura; vuelve la
+  aserción original del test), un `DATABASE_URL` inválido daba 500, un modelo corrupto se describía como ausente, edad
+  negativa, `app.py` creaba el registro en vez de `bootstrap` y un docstring desfasado. Rechazados: *timeout* de
+  conexión (SQLite local, D2) y compartir el modelo entre servicios (~2 MB por copia).
+- Verificación: 647 passed; uvicorn contra `data/energy.db` con `AI_MOCK_MODE=down`: `/explain` 502 → `ai_provider`
+  `degraded`; `last_pipeline_run` `degraded` (última ejecución hace 100 h).

@@ -3,10 +3,13 @@
 CLIs and the API request their services from here, so no other layer knows concrete infrastructure classes.
 """
 
+from typing import Any
+
 from sqlalchemy.engine import Engine
 
 from energy_forecast.config import Settings
-from energy_forecast.infrastructure.ai_client import get_client
+from energy_forecast.infrastructure.ai_client import AIClient, get_client
+from energy_forecast.infrastructure.ai_status import AIStatusRecorder, RecordingAIClient
 from energy_forecast.infrastructure.dataset_source import CsvDatasetSource
 from energy_forecast.infrastructure.db import create_db_engine, init_schema
 from energy_forecast.infrastructure.model_store import JoblibModelStore
@@ -17,10 +20,14 @@ from energy_forecast.infrastructure.repositories import (
 )
 from energy_forecast.infrastructure.weather_client import OpenMeteoForecastClient
 from energy_forecast.services.forecast import ForecastService
+from energy_forecast.services.health import HealthService
 from energy_forecast.services.ingestion import IngestionService
 from energy_forecast.services.monitoring import MonitoringService
 from energy_forecast.services.queries import ForecastQueryService
+from energy_forecast.logging_config import get_logger
 from energy_forecast.services.training import TrainingService
+
+logger = get_logger("bootstrap")
 
 METRICS_FILE_NAME = "metrics.json"
 
@@ -56,8 +63,14 @@ def build_training_service(settings: Settings) -> TrainingService:
     )
 
 
-def build_forecast_service(settings: Settings) -> ForecastService:
-    """SQL repositories + `OpenMeteoForecastClient` + `JoblibModelStore` + `get_client(settings)`."""
+def _ai_client(settings: Settings, ai_status: AIStatusRecorder | None) -> AIClient:
+    client = get_client(settings)
+    return client if ai_status is None else RecordingAIClient(client, ai_status)
+
+
+def build_forecast_service(settings: Settings, ai_status: AIStatusRecorder | None = None) -> ForecastService:
+    """SQL repositories + `OpenMeteoForecastClient` + `JoblibModelStore` + `get_client(settings)`; with
+    `ai_status` (the API), every AI call outcome is recorded there for `/health`."""
     engine = _database(settings)
     return ForecastService(
         observations=SqlObservationRepository(engine),
@@ -65,7 +78,7 @@ def build_forecast_service(settings: Settings) -> ForecastService:
         model_store=_model_store(settings),
         predictions=SqlPredictionRepository(engine),
         runs=SqlPipelineRunRepository(engine),
-        ai_client=get_client(settings),
+        ai_client=_ai_client(settings, ai_status),
     )
 
 
@@ -87,4 +100,44 @@ def build_monitoring_service(settings: Settings) -> MonitoringService:
         predictions=SqlPredictionRepository(engine),
         model_store=_model_store(settings),
         runs=SqlPipelineRunRepository(engine),
+    )
+
+
+def build_ai_status() -> AIStatusRecorder:
+    """The API's record of its last AI call: shared by the AI client (writes) and `/health` (reads)."""
+    return AIStatusRecorder()
+
+
+class _Unavailable:
+    """Stands in for a repository whose database could not even be set up: every call raises that error, which
+    the health check reports as `degraded` (so `/health` still answers 200)."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def __getattr__(self, name: str) -> Any:
+        def fail(*args: Any, **kwargs: Any) -> Any:
+            raise self._error
+        return fail
+
+
+def build_health_service(settings: Settings, ai_status: AIStatusRecorder) -> HealthService:
+    """SQL repositories over a **read-only** engine + `JoblibModelStore` + the API's `AIStatusRecorder`.
+
+    `/health` never changes the database: it creates neither the SQLite file nor the schema, so a database that
+    does not exist yet, or a bad `DATABASE_URL`, is reported as a degraded check instead of an error.
+    """
+    try:
+        engine = create_db_engine(settings.database_url, read_only=True)
+        observations: Any = SqlObservationRepository(engine)
+        runs: Any = SqlPipelineRunRepository(engine)
+    except Exception as exc:
+        logger.exception("Database engine for /health could not be created")
+        observations = runs = _Unavailable(exc)
+    return HealthService(
+        observations=observations,
+        model_store=_model_store(settings),
+        runs=runs,
+        ai_status=ai_status,
+        ai_provider=settings.ai_provider,
     )

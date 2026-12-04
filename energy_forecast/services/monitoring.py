@@ -25,17 +25,19 @@ MAX_RUNS = 100
 _ERROR_TYPE = re.compile(r"(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)")  # optionally dotted Python name
 
 
-def _public_run(run: dict[str, Any]) -> PipelineRun:
-    """The run as the API shows it: `error` keeps only the exception type of the stored `<Type>: <message>`.
+def public_error(error: str) -> str:
+    """Only the exception type of a stored `<Type>: <message>` (`error` if there is none).
 
-    Messages can carry local paths or internal details (e.g. the path of a missing CSV) and the endpoint has
-    no authentication; the full text stays in the database and in the logs, which name the same `run_id`.
+    Messages can carry local paths or internal details (e.g. the path of a missing CSV) and the API has no
+    authentication; the full text stays in the database and in the logs, which name the same `run_id`.
     """
-    error = run["error"]
-    if error is not None:
-        match = _ERROR_TYPE.fullmatch(error.split(": ", 1)[0].strip())
-        error = match.group(1) if match else "error"
-    return PipelineRun(**{**run, "error": error})
+    match = _ERROR_TYPE.fullmatch(error.split(": ", 1)[0].strip())
+    return match.group(1) if match else "error"
+
+
+def _public_run(run: dict[str, Any]) -> PipelineRun:
+    """The run as the API shows it: `error` keeps only the exception type."""
+    return PipelineRun(**{**run, "error": None if run["error"] is None else public_error(run["error"])})
 
 
 def _now_on_the_hour() -> datetime:

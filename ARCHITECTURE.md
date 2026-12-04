@@ -161,7 +161,18 @@ Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.
 `{"origin": datetime | null, "explain": bool}`, ambos opcionales (sin cuerpo = valores por defecto). Mismas
 reglas que el CLI: `origin` sin zona horaria es UTC, se convierte a UTC y debe caer en punto en UTC; `null` = última
 hora con demanda en la BD. Campos desconocidos → 422 (una errata como `explian` no se ignora en silencio).
-`/health` responde `{status, version, ts}` sin tocar BD, modelo ni IA (las comprobaciones llegan en el paso 2.3).
+**`/health`** ([`services/health.py`](energy_forecast/services/health.py)) responde **siempre 200** (un servicio
+`degraded` sigue sirviendo y Render no debe reiniciarlo): `{status: ok|degraded, version, ts, checks: {model, database,
+last_pipeline_run, ai_provider}}`, cada comprobación `{status, detail}`; `status` es `degraded` si alguna lo es. Solo
+estado conocido y barato: nunca llama a Open-Meteo ni al proveedor de IA. `detail` es un texto fijo corto (como mucho
+el tipo de excepción), nunca un mensaje con rutas; la causa de un fallo inesperado va al log.
+
+| Comprobación | `degraded` si |
+|---|---|
+| `model` | No hay `model.joblib` o no se puede cargar («run train»; con la caché del 2.1 cuesta ~2 ms) |
+| `database` | No se puede leer (no existe, aún no tiene tablas o `DATABASE_URL` no vale) o no hay observaciones («run ingest»). `/health` usa un motor de **solo lectura**: no crea el fichero, la carpeta ni el esquema |
+| `last_pipeline_run` | Nunca se ejecutó; la última ejecución de algún tipo falló; alguna lleva más de 2 h en `running` (proceso matado); o la más reciente de cualquier tipo tiene más de 36 h (decisiones del usuario, paso 2.3) |
+| `ai_provider` | La última llamada a la IA **de este proceso** (de `/forecast` o `/explain`) falló. Sin llamadas desde el arranque: `ok`. Lo registra un `AIStatusRecorder` en memoria que envuelve al cliente de IA ([`infrastructure/ai_status.py`](energy_forecast/infrastructure/ai_status.py)); se pierde al reiniciar |
 
 **Endpoints de lectura** ([`services/queries.py`](energy_forecast/services/queries.py), `ForecastQueryService`):
 no escriben ni llaman a servicios externos, así que siguen funcionando con Open-Meteo o el proveedor de IA caídos.

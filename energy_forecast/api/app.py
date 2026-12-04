@@ -16,6 +16,7 @@ from energy_forecast.api.errors import register_error_handlers
 from energy_forecast.api.middleware import RequestContextMiddleware
 from energy_forecast.api.routers import explain, forecast, health, history, metrics, model, pipeline
 from energy_forecast.config import Settings, load_settings
+from energy_forecast.bootstrap import build_ai_status
 from energy_forecast.logging_config import setup_logging
 
 
@@ -29,6 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="Energy Forecast API", version=__version__)
     app.state.settings = settings  # read by `api/dependencies.py`
+    app.state.ai_status = build_ai_status()  # written by the AI client, read by `/health`
     register_error_handlers(app)
     app.add_middleware(RequestContextMiddleware)
     app.include_router(health.router)
