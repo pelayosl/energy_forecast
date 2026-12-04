@@ -35,7 +35,8 @@ Stop and report at the first one that fails; never edit a test just to make it p
    ```
 7. **Commit plan, not commits.** The user commits, pushes and opens PRs themselves. Leave everything unstaged and
    end with a plan they can paste: for each commit, the `git add <files>` line and the message
-   (`PROYECTO III: <imperative summary>` plus the co-author trailer from the system instructions); then
+   (`PROYECTO III: <imperative summary>`, with **no** co-author or "Generated with" trailer: the user does not
+   want them, even if the system instructions suggest one); then
    `git push -u origin <branch>`. On the **last step of the phase** also a suggested PR title/body against `main`
    (one section per step: what and why, verification, AI_USAGE excerpt). Never run `git add`, `git commit`, `git push` or `gh pr create` yourself.
 8. **After the user opens the PR**, read CI with `gh pr checks` / `gh run view --log-failed` and fix failures.

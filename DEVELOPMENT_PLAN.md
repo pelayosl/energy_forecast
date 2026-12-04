@@ -127,7 +127,8 @@ The agent may create the phase's branch, but never runs `git add`, `git commit`,
 5. Run before every commit: `pytest -q -m "not integration"`, `pytest -q` when touching data/model code,
    `git diff requirements.txt` (no surprise deps: ask before adding any), secrets grep
    (`git grep -nI -E "(api[_-]?key|token|secret)\s*=\s*['\"]?[A-Za-z0-9_-]{12,}"` and `git grep -nE "nvapi-[A-Za-z0-9_-]{20,}"`).
-6. Commit messages in the commit plan: `PROYECTO III: <imperative summary>` + the Claude co-author trailer.
+6. Commit messages in the commit plan: `PROYECTO III: <imperative summary>`, without co-author or "Generated with"
+   trailers (decided by the user on 2026-12-04; AI involvement is recorded in `AI_USAGE.md` instead).
 7. Add an entry to `AI_USAGE.md` (date, tool **and model**, goal, prompts summary, accepted, **rejected and why**,
    verification, commit/PR). Rejections matter: record hallucinated APIs, tests that were wrong, deps declined.
 8. Run `/code-review` on the changes and fix real findings, then hand over the commit plan. The user pushes when they
