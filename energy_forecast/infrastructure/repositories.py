@@ -1,9 +1,10 @@
 """Own persistence repositories: observations, predictions and pipeline runs."""
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Protocol
+from typing import Any, Protocol, get_args
 
 import pandas as pd
 from pydantic import ValidationError as PydanticValidationError
@@ -11,7 +12,7 @@ from sqlalchemy import Table, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.engine import Engine
 
-from energy_forecast.domain.models import Forecast, ForecastSummary, HourlyPrediction
+from energy_forecast.domain.models import Forecast, ForecastSummary, HourlyPrediction, RunKind
 from energy_forecast.domain.schema import (
     FLAG_COLUMNS,
     LOCAL_TIMEZONE,
@@ -28,7 +29,7 @@ logger = get_logger("repositories")
 STORED_OBSERVATION_COLUMNS = [TIME_COLUMN, TARGET_COLUMN, *WEATHER_COLUMNS, *FLAG_COLUMNS]
 PREDICTION_COLUMNS = ["run_id", "created_at", "origin", "target_time_utc", "predicted_mw", "model_version"]
 
-RUN_KINDS = ("ingest", "train", "forecast")
+RUN_KINDS: tuple[str, ...] = get_args(RunKind)
 RUN_STATUS_RUNNING = "running"
 RUN_FINAL_STATUSES = ("ok", "error")
 
@@ -86,6 +87,10 @@ class PipelineRunRepository(Protocol):
     def get(self, run_id: str) -> dict[str, Any] | None:
         """Returns the run as a dict, or `None` if it does not exist."""
 
+    def recent(self, kind: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        """The latest `limit` runs (of `kind`, if given), newest `started_at` first (runs with the same `started_at`
+        in no particular order), as `get` returns them. `ValueError` for an unknown `kind` or `limit` < 1."""
+
 
 def _to_db_time(value: datetime) -> datetime:
     """tz-aware → naive UTC, as stored in the database. Naive values are assumed to be UTC already."""
@@ -102,6 +107,14 @@ def _from_db_time(value: datetime | None) -> datetime | None:
 
 def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def check_recent_arguments(kind: str | None, limit: int) -> None:
+    """Shared by every `PipelineRunRepository.recent`, so they all reject the same arguments."""
+    if kind is not None and kind not in RUN_KINDS:
+        raise ValueError(f"Unknown run kind '{kind}', expected one of {RUN_KINDS}")
+    if limit < 1:
+        raise ValueError(f"limit must be at least 1, got {limit}")
 
 
 def _upsert_statement(engine: Engine, table: Table, key_columns: list[str]):
@@ -298,10 +311,11 @@ class SqlPredictionRepository:
 
 
 class SqlPipelineRunRepository:
-    """`PipelineRunRepository` over SQL."""
+    """`PipelineRunRepository` over SQL. `clock` gives the start/finish times (tests pass a fake one)."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, clock: Callable[[], datetime] = _now_utc) -> None:
         self._engine = engine
+        self._clock = clock
 
     def start(self, kind: str) -> str:
         if kind not in RUN_KINDS:
@@ -313,7 +327,7 @@ class SqlPipelineRunRepository:
                     run_id=run_id,
                     kind=kind,
                     status=RUN_STATUS_RUNNING,
-                    started_at=_to_db_time(_now_utc()),
+                    started_at=_to_db_time(self._clock()),
                     rows=0,
                 )
             )
@@ -325,7 +339,7 @@ class SqlPipelineRunRepository:
         statement = (
             update(pipeline_runs)
             .where(pipeline_runs.c.run_id == run_id)
-            .values(status=status, finished_at=_to_db_time(_now_utc()), rows=rows, error=error)
+            .values(status=status, finished_at=_to_db_time(self._clock()), rows=rows, error=error)
         )
         with self._engine.begin() as connection:
             if connection.execute(statement).rowcount == 0:
@@ -335,8 +349,19 @@ class SqlPipelineRunRepository:
         statement = select(pipeline_runs).where(pipeline_runs.c.run_id == run_id)
         with self._engine.connect() as connection:
             row = connection.execute(statement).mappings().first()
-        if row is None:
-            return None
+        return None if row is None else self._run(row)
+
+    def recent(self, kind: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+        check_recent_arguments(kind, limit)
+        statement = select(pipeline_runs).order_by(pipeline_runs.c.started_at.desc()).limit(limit)
+        if kind is not None:
+            statement = statement.where(pipeline_runs.c.kind == kind)
+        with self._engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
+        return [self._run(row) for row in rows]
+
+    @staticmethod
+    def _run(row) -> dict[str, Any]:
         run = dict(row)
         run["started_at"] = _from_db_time(run["started_at"])
         run["finished_at"] = _from_db_time(run["finished_at"])

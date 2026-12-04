@@ -86,4 +86,5 @@ def build_monitoring_service(settings: Settings) -> MonitoringService:
         observations=SqlObservationRepository(engine),
         predictions=SqlPredictionRepository(engine),
         model_store=_model_store(settings),
+        runs=SqlPipelineRunRepository(engine),
     )

@@ -79,7 +79,7 @@ Fix these before writing the API, in `ARCHITECTURE.md`, with a test each:
 | `/explain` | POST `{origin?}` (only stored forecasts: a client-sent `Forecast` was dropped in 1.3b) | `ForecastSummary` + `AIClient` | 200 `{origin, explanation, provider, ai_model}` | 404 no stored forecast · 409 stored before summaries existed · 502 provider down · 504 timeout (**no** silent fallback here, so the controlled-failure demo is visible) |
 | `/metrics` | GET `?days=7` | `MonitoringService` | 200 live MAE/RMSE/MAPE vs test MAE, MAE by hour, n predictions verified | 422 |
 | `/model` | GET | `ModelStore` metadata | 200 `model_version`, test metrics, training periods, features | 503 no model |
-| `/pipeline/status` | GET | `PipelineRunRepository` | 200 last N runs per kind | — |
+| `/pipeline/status` | GET `?kind&limit=20` | `MonitoringService.pipeline_status` | 200 `{last: {ingest, train, forecast}, runs: [...]}` (newest first) | 422 unknown `kind` / `limit` not in 1..100 |
 | `/pipeline/run` | POST, `Authorization: Bearer $PIPELINE_TOKEN` | `cli.pipeline` logic | 202 run id | 401 · 409 already running (D3) |
 
 Cross-cutting: middleware that creates a `request_id` (or reuses `X-Request-ID`), logs one line per request
@@ -194,7 +194,7 @@ Each row: files → tests → done criteria. Mark the row ✅ in this file when 
 | # | What | Tests | Done when |
 |---|---|---|---|
 | 2.1 ✅ | `MonitoringService.error_metrics` (join predictions with observations by hour, reuse `domain/evaluation.py`), plus MAE by hour and "live MAE / test MAE" ratio; `/metrics` | service tests with in-memory repos (known errors → known MAE) | `/metrics` returns real numbers after a few forecasts. Also done here: model cache in `JoblibModelStore` (reload only when `model.joblib` changes) |
-| 2.2 | `PipelineRunRepository.recent(kind, limit)`; `/pipeline/status`; decide whether `/explain` calls are recorded as an `explain` run kind (left out in 1.3b) | repo contract tests | Last ingest/train/forecast runs visible |
+| 2.2 ✅ | `PipelineRunRepository.recent(kind, limit)`; `/pipeline/status`; decide whether `/explain` calls are recorded as an `explain` run kind (left out in 1.3b). **Decided by the user (2026-12-04): no `explain` run kind**; `pipeline_runs` stays the batch-pipeline log and AI call status belongs to the `ai_provider` check of 2.3 | repo contract tests | Last ingest/train/forecast runs visible |
 | 2.3 | Actionable `/health`: checks `model` (file exists / loaded), `database` (cheap `SELECT 1`), `last_pipeline_run` (failed or older than 36 h → degraded), `ai_provider` (last known AI call status, no live call); `version` from package | tests forcing each check to `degraded` | `/health` never calls Open-Meteo/NVIDIA and still says what's wrong |
 | 2.4 | Drift signal: if live MAE over the last 7 days > 1.5 × test MAE, `/metrics` flags `drift: true` and `/health` reports it | unit test of the rule | Shown in the dashboard ops view |
 

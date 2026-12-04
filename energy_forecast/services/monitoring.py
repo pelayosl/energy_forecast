@@ -1,17 +1,25 @@
-"""Use case: live error of the stored forecasts against the real demand ingested afterwards (`/metrics`)."""
+"""Use cases: live error of the stored forecasts against the real demand ingested afterwards (`/metrics`) and
+the latest pipeline runs (`/pipeline/status`)."""
 
 from datetime import datetime, timedelta, timezone
 
 from energy_forecast.domain.errors import ModelNotFoundError, ValidationError
 from energy_forecast.domain.evaluation import best_model_test_mae
-from energy_forecast.domain.models import LiveMetrics
+from energy_forecast.domain.models import LiveMetrics, PipelineRun, PipelineStatus
 from energy_forecast.domain.monitoring import live_metrics
 from energy_forecast.domain.schema import TARGET_COLUMN, TIME_COLUMN
 from energy_forecast.infrastructure.model_store import ModelStore
-from energy_forecast.infrastructure.repositories import ObservationRepository, PredictionRepository
+from energy_forecast.infrastructure.repositories import (
+    RUN_KINDS,
+    ObservationRepository,
+    PipelineRunRepository,
+    PredictionRepository,
+)
 
 DEFAULT_DAYS = 7
 MAX_DAYS = 90  # 2160 hours: a quarter of daily runs, still one cheap query
+DEFAULT_RUNS = 20
+MAX_RUNS = 100
 
 
 def _now_on_the_hour() -> datetime:
@@ -19,14 +27,20 @@ def _now_on_the_hour() -> datetime:
 
 
 class MonitoringService:
-    """Compares what was forecast with what happened; never calls an external service."""
+    """Compares what was forecast with what happened and reports the pipeline runs; never calls an external
+    service."""
 
     def __init__(
-        self, observations: ObservationRepository, predictions: PredictionRepository, model_store: ModelStore
+        self,
+        observations: ObservationRepository,
+        predictions: PredictionRepository,
+        model_store: ModelStore,
+        runs: PipelineRunRepository,
     ) -> None:
         self._observations = observations
         self._predictions = predictions
         self._model_store = model_store
+        self._runs = runs
 
     def error_metrics(self, days: int = DEFAULT_DAYS) -> LiveMetrics:
         """Error over the last `days` whole days (`days` × 24 hours) up to the last hour with known demand: later
@@ -44,6 +58,19 @@ class MonitoringService:
         return live_metrics(
             real, self._predictions.between(start, end), start=start, end=end, days=days,
             test_mae_mw=self._test_mae(),
+        )
+
+    def pipeline_status(self, kind: str | None = None, limit: int = DEFAULT_RUNS) -> PipelineStatus:
+        """The last run of each kind, whatever its kind filter, and the latest `limit` runs (of `kind`, if given),
+        newest first. `ValidationError` for an unknown `kind` or a `limit` outside 1..`MAX_RUNS`."""
+        if kind is not None and kind not in RUN_KINDS:
+            raise ValidationError(f"kind must be one of {', '.join(RUN_KINDS)}, got '{kind}'")
+        if not 1 <= limit <= MAX_RUNS:
+            raise ValidationError(f"limit must be between 1 and {MAX_RUNS}, got {limit}")
+        last = {run_kind: self._runs.recent(run_kind, limit=1) for run_kind in RUN_KINDS}
+        return PipelineStatus(
+            last={run_kind: PipelineRun(**found[0]) if found else None for run_kind, found in last.items()},
+            runs=tuple(PipelineRun(**run) for run in self._runs.recent(kind, limit=limit)),
         )
 
     def _test_mae(self) -> float | None:

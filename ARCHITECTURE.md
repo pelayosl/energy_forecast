@@ -172,6 +172,7 @@ no escriben ni llaman a servicios externos, así que siguen funcionando con Open
 | `GET /history?start&end` | `History`: `{start, end, hours: [{time_utc, load_mw, predicted_mw}]}` | 422 si `start > end` o la ventana supera 31 días |
 | `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
 | `GET /metrics?days=7` | `LiveMetrics`: error en vivo de las previsiones guardadas frente a la demanda real (ver abajo) | 422 si `days` no es un entero entre 1 y 90 |
+| `GET /pipeline/status?kind&limit=20` | `PipelineStatus`: última ejecución de cada tipo y las últimas ejecuciones (ver abajo) | 422 si `kind` no es `ingest`/`train`/`forecast` o `limit` no está entre 1 y 100 |
 
 **`/metrics`** ([`services/monitoring.py`](energy_forecast/services/monitoring.py), cálculo puro en
 [`domain/monitoring.py`](energy_forecast/domain/monitoring.py)). Respuesta `{start, end, days, verified_hours,
@@ -187,6 +188,16 @@ pasadas no depende del modelo actual. `model_versions` lista los modelos de las 
 al más reciente: tras un reentrenamiento la ventana puede mezclar varios. Un MAE de test guardado que no sea un número
 finito ≥ 0 se trata como desconocido (`null`). El MAE en vivo suele ser algo mayor que el de test porque usa el
 tiempo **previsto** y no el observado (primera medida local: 740 MW frente a 640 MW, ratio 1,16, con 72 horas).
+
+**`/pipeline/status`** (`MonitoringService.pipeline_status`, lee `pipeline_runs`). Respuesta `{last: {ingest, train,
+forecast}, runs: [PipelineRun]}` con `PipelineRun = {run_id, kind, status, started_at, finished_at, rows, error}`.
+`last` tiene la ejecución más reciente de cada tipo, sea cual sea su estado (`null` si nunca se ejecutó) y no le
+afecta el filtro `kind`; `runs` son las `limit` más recientes (del tipo `kind`, si se da), de la más nueva a la más
+antigua por `started_at`. Una ejecución en curso sale con `status: running` y `finished_at: null`; una fallida, con
+`error` = `<TipoDeExcepción>: <mensaje>` tal como se guardó (puede incluir rutas locales, nunca claves: lo revisa el
+paso 6.4). Sin ejecuciones responde 200 con `null` y lista vacía. No llama a servicios externos. `POST /explain` **no**
+se registra como ejecución (decisión del usuario en el paso 2.2): `pipeline_runs` es el registro del *pipeline*
+por lotes, y el estado de las llamadas a la IA lo vigila la comprobación `ai_provider` de `/health` (paso 2.3).
 
 **`POST /explain`** (`ExplainRequest` / `ExplainResponse`): `{"origin": datetime | null}` (sin cuerpo = la última
 previsión guardada) → `{origin, explanation, provider, ai_model}`. Explica una previsión **ya guardada** (nunca
@@ -289,7 +300,7 @@ infraestructura.
 | `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history`, `/forecast/latest` |
 | `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción); `/explain` sustituye la explicación | `/forecast/latest` |
 | `forecast_summaries` | `run_id` (PK), `summary` (JSON de `ForecastSummary`, horas locales con su desfase) | Previsión (siempre, también con `explain=false`) | `/explain` |
-| `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Los CLIs | `/pipeline/status` |
+| `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Ingesta, entrenamiento y previsión (CLIs y `POST /forecast`); `/explain` no | `/pipeline/status` |
 
 Cada previsión **añade** filas: nada se sobrescribe, porque la monitorización compara después cada predicción con
 la demanda real. `forecasts` y `forecast_summaries` llegaron en el P. III: `init_schema` crea las tablas que falten

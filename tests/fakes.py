@@ -4,7 +4,8 @@ They must behave like the real implementations: `tests/infrastructure/test_obser
 runs the same tests against the SQL and in-memory repositories.
 """
 
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pandas as pd
@@ -27,6 +28,7 @@ from energy_forecast.infrastructure.repositories import (
     RUN_KINDS,
     RUN_STATUS_RUNNING,
     SavedForecast,
+    check_recent_arguments,
 )
 
 
@@ -147,16 +149,24 @@ class InMemoryPredictionRepository:
 
 
 class InMemoryPipelineRunRepository:
-    """`PipelineRunRepository` that records the runs in a dict (ids `run-1`, `run-2`, …)."""
+    """`PipelineRunRepository` that records the runs in a dict (ids `run-1`, `run-2`, …).
 
-    def __init__(self) -> None:
+    As in SQL, `recent` gives no order between runs with the same `started_at`: tests that check the order pass a
+    `TickingClock`.
+    """
+
+    def __init__(self, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.runs: dict[str, dict] = {}
+        self._clock = clock
 
     def start(self, kind: str) -> str:
         if kind not in RUN_KINDS:
             raise ValueError(f"Unknown run kind '{kind}'")
         run_id = f"run-{len(self.runs) + 1}"
-        self.runs[run_id] = {"run_id": run_id, "kind": kind, "status": RUN_STATUS_RUNNING, "rows": 0, "error": None}
+        self.runs[run_id] = {
+            "run_id": run_id, "kind": kind, "status": RUN_STATUS_RUNNING, "started_at": self._clock(),
+            "finished_at": None, "rows": 0, "error": None,
+        }
         return run_id
 
     def finish(self, run_id: str, status: str, rows: int = 0, error: str | None = None) -> None:
@@ -164,11 +174,27 @@ class InMemoryPipelineRunRepository:
             raise ValueError(f"Unknown run status '{status}'")
         if run_id not in self.runs:
             raise ValueError(f"Unknown run_id '{run_id}'")
-        self.runs[run_id].update(status=status, rows=rows, error=error)
+        self.runs[run_id].update(status=status, finished_at=self._clock(), rows=rows, error=error)
 
     def get(self, run_id: str) -> dict | None:
         run = self.runs.get(run_id)
         return None if run is None else dict(run)
+
+    def recent(self, kind: str | None = None, limit: int = 20) -> list[dict]:
+        check_recent_arguments(kind, limit)
+        newest_first = [dict(run) for run in reversed(self.runs.values()) if kind in (None, run["kind"])]
+        return sorted(newest_first, key=lambda run: run["started_at"], reverse=True)[:limit]
+
+
+class TickingClock:
+    """Clock for the run repositories: each call is one minute after the previous one, so runs never share a time."""
+
+    def __init__(self, start: datetime = datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc)) -> None:
+        self._next = start
+
+    def __call__(self) -> datetime:
+        self._next += timedelta(minutes=1)
+        return self._next
 
 
 class FakeWeatherForecastClient:

@@ -14,7 +14,12 @@ from energy_forecast.domain.validator import validate_observations
 from energy_forecast.infrastructure.model_store import StoredModel
 from energy_forecast.services.monitoring import MonitoringService
 from tests.conftest import FORECAST_ORIGIN
-from tests.fakes import FakeModelStore, InMemoryObservationRepository, InMemoryPredictionRepository
+from tests.fakes import (
+    FakeModelStore,
+    InMemoryObservationRepository,
+    InMemoryPipelineRunRepository,
+    InMemoryPredictionRepository,
+)
 
 pytestmark = pytest.mark.usefixtures("restore_root_logger")
 
@@ -40,7 +45,9 @@ def client(validated_observations, predictions, small_trained_model) -> TestClie
     observations.upsert(validated_observations)
     store = FakeModelStore(StoredModel(model=small_trained_model, version="hgb-test-v1", metrics=SAVED_METRICS))
     app = create_app(Settings(_env_file=None))
-    app.dependency_overrides[get_monitoring_service] = lambda: MonitoringService(observations, predictions, store)
+    app.dependency_overrides[get_monitoring_service] = lambda: MonitoringService(
+        observations, predictions, store, InMemoryPipelineRunRepository()
+    )
     return TestClient(app)
 
 

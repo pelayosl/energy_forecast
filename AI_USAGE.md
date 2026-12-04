@@ -347,3 +347,37 @@ una entrada aquí por paso, incluidas las sugerencias rechazadas. El contexto de
   verificadas, MAE en vivo 740 MW frente a 640 MW de test (ratio 1,16), MAE por hora con 24 claves, `days=0` → 422.
   ~250 líneas de código sin tests; sin dependencias nuevas; `grep` de secretos limpio.
 - **PR:** _(la de la fase 2)_
+
+### 2026-12-04 — Paso 2.2: `/pipeline/status` y `PipelineRunRepository.recent`
+
+- **Herramienta y modelo:** Claude Code · `claude-opus-5-5` · skills `step-start`, `code-review`.
+- **Objetivo:** poder ver las últimas ejecuciones de ingesta, entrenamiento y previsión (estado, filas, error) sin
+  abrir la BD; base del panel de operación (3.3), de la comprobación `last_pipeline_run` de `/health` (2.3) y de la
+  prueba de la ejecución programada (4.3).
+- **Prompts / proceso:** plan con el contrato (`PipelineRun`, `PipelineStatus`, `GET /pipeline/status?kind&limit`).
+  El usuario preguntó para qué servían `recent`, los modelos nuevos y el endpoint antes de aprobarlo. **Decisión del
+  usuario:** `/explain` no se registra como ejecución `explain` (el agente lo recomendó, pero la decisión es suya):
+  `pipeline_runs` queda como registro del *pipeline* por lotes y el estado de la IA va a la comprobación `ai_provider`
+  del 2.3. Tests primero (fallaban porque no existían los nombres) → implementación → uvicorn contra `data/energy.db`
+  → review → correcciones.
+- **Aceptado:** `RunKind` / `RunStatus` (`Literal`) y los modelos `PipelineRun` / `PipelineStatus` en el dominio;
+  `RUN_KINDS` sale ahora de `RunKind` (una sola fuente). `recent(kind, limit)` en el `Protocol`, en SQL y en el *fake*,
+  con tests de contrato sobre los dos; reloj inyectable (`clock`) en ambos repositorios; el *fake* guarda ahora
+  `started_at` / `finished_at` como el SQL. `MonitoringService.pipeline_status` (422 si `kind` o `limit` no valen);
+  `GET /pipeline/status` en `api/routers/pipeline.py`.
+- **`/code-review` (6 hallazgos):** corregido 1. Con el mismo `started_at`, SQL no garantiza un orden y el *fake* sí,
+  así que los tests de servicio podían ocultar un orden distinto en producción: el *fake* ya no lo promete, se documenta
+  «empates sin orden» y los tests usan `TickingClock`. **Rechazados:** las cuatro lecturas de `pipeline_status` no
+  comparten transacción (una respuesta un instante desfasada no importa en un panel que se refresca); índice en
+  `(kind, started_at)` (la tabla crece unas pocas filas al día). **Pospuestos:** un proceso matado deja la ejecución en
+  `running` para siempre (ya pasaba antes; se trata en el 2.3, `last_pipeline_run`); el texto `error` se devuelve tal
+  cual y puede incluir rutas locales (riesgo ya señalado en el plan; se revisa en el 6.4).
+- **Errores del agente:** el script de edición normalizó los finales de línea de `DEVELOPMENT_PLAN.md` (mezcla
+  LF/CRLF) y el diff parecía tocar líneas no cambiadas; se restauraron los finales originales. Un test existente
+  (`test_ingestion`) comparaba el dict completo del *fake*: se cambió para comprobar los mismos campos más
+  `finished_at >= started_at`, porque el *fake* ahora tiene la forma del repositorio real.
+- **Verificación:** `pytest -q` 614 passed (incluida la integración); ~140 líneas de código sin tests; sin
+  dependencias nuevas; `grep` de secretos limpio (solo los falsos positivos conocidos). Prueba real con uvicorn contra
+  `data/energy.db`: `last` con la ingesta (68 180 filas), el entrenamiento y la última previsión; `kind=explain` → 422
+  con el cuerpo de error uniforme.
+- **PR:** _(la de la fase 2)_

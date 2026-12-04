@@ -1,7 +1,7 @@
 """Domain contracts (Pydantic) that cross layers and are serialized to JSON."""
 
 from datetime import datetime, timedelta
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -137,3 +137,25 @@ class LiveMetrics(DomainModel):
     test_mae_mw: float | None = Field(ge=0)
     mae_ratio: float | None = Field(ge=0)
     model_versions: tuple[str, ...]
+
+
+RunKind = Literal["ingest", "train", "forecast"]
+RunStatus = Literal["running", "ok", "error"]
+
+
+class PipelineRun(DomainModel):
+    """One row of the run log (`pipeline_runs`). `finished_at` is `None` while `running`; `error` is the
+    `<ExceptionType>: <message>` of a failed run and `None` otherwise."""
+    run_id: str
+    kind: RunKind
+    status: RunStatus
+    started_at: datetime
+    finished_at: datetime | None
+    rows: int = Field(ge=0)
+    error: str | None
+
+
+class PipelineStatus(DomainModel):
+    """`/pipeline/status`: the last run of each kind (`None` if it never ran) and the latest runs, newest first."""
+    last: dict[RunKind, PipelineRun | None]
+    runs: tuple[PipelineRun, ...]
