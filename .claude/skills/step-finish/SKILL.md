@@ -21,17 +21,17 @@ Stop and report at the first one that fails; never edit a test just to make it p
    reject and why.
 5. **Docs.** `ARCHITECTURE.md` updated if a contract or layer changed; mark the row ✅ in `DEVELOPMENT_PLAN.md`
    when the step is done (on the phase branch).
-6. **AI_USAGE.md.** Add an entry under "Proyecto III — registro por tarea", in Spanish:
+6. **AI_USAGE.md.** Add a **brief** entry (4-6 lines, one line per bullet where possible) under
+   "Registro por paso (Proyecto III)", in Spanish. Tool, model and protocol are stated once at the top of the file:
+   only repeat them if they change. Skip bullets that have nothing to say.
 
    ```markdown
-   ### <fecha> — <paso> <título>
-   - **Herramienta y modelo:** Claude Code · <model id> (+ skills usadas)
-   - **Objetivo:** <qué problema resolvía>
-   - **Prompts / proceso:** <resumen de 1-3 líneas: explicar → plan → implementación → tests → review>
-   - **Aceptado:** <qué se quedó>
-   - **Rechazado:** <sugerencias descartadas y por qué; "ninguno" solo si es verdad>
-   - **Verificación:** <tests: N passed; tamaño del diff; review>
-   - **PR:** <enlace, lo completa el usuario al abrirla>
+   ### <paso> — <título>
+   - Hecho: <qué se quedó, en una o dos líneas>
+   - Decisiones del usuario: <las que tomó el usuario; el agente solo recomienda>
+   - Review (N): <corregidos; rechazados o pospuestos y por qué>
+   - Error del agente: <si lo hubo>
+   - Verificación: <N passed; prueba real>
    ```
 7. **Commit plan, not commits.** The user commits, pushes and opens PRs themselves. Leave everything unstaged and
    end with a plan they can paste: for each commit, the `git add <files>` line and the message
