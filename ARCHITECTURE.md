@@ -34,6 +34,9 @@ Las piezas marcadas como **(P. III)** se añaden en el Proyecto III sin cambiar 
 - `dsia-dataset` es un productor externo: solo se consume su CSV, nunca se importa su código.
 - El CSV solo se lee en la ingesta. Después, la **base de datos es la fuente de verdad**.
 - El dashboard (P. III) solo habla HTTP con la API; nunca accede a la BD ni al CSV.
+  Lo hace a través de `dashboard/api_client.py` (`API_URL`, *timeouts*, cuerpo de error → `ApiError` con su
+  `request_id`), que devuelve los mismos contratos Pydantic de la API (`domain.models`, `api.schemas`); un test
+  comprueba que el dashboard no importa nada más del paquete (ni BD ni servicios).
 - El CLI `pipeline` encadena `ingest` → `train` → `forecast` usando los exit codes como contrato
   (`scripts/run_pipeline.sh` lo lanza desde cron).
 
@@ -348,7 +351,7 @@ energy_forecast/       # raíz del repositorio
     bootstrap.py       # composición a partir de Settings
     config.py          # lectura de .env
     logging_config.py
-  dashboard/           # P. III: solo consume la API
+  dashboard/           # P. III: solo consume la API (api_client.py)
   models/              # model.joblib (no versionado)
   reports/             # metrics.json, forecast_<origen>.json
   scripts/             # run_pipeline.sh (cron)

@@ -141,3 +141,15 @@
 - Error del agente: `streamlit skills --yes` no pudo crear enlaces simbólicos y la instaló global; se copió al repo y
   se borró la copia global para no duplicar el nombre.
 - Verificación: `pip check` sin conflictos; 663 passed; la skill aparece en Claude Code.
+
+### 3.1 — Cliente HTTP del dashboard
+- Hecho: `ApiClient` con un método por endpoint, `X-Request-ID` y `User-Agent` propios en cada llamada, errores como
+  `ApiError` / `ApiUnavailableError` con su `request_id`; tests contra la app real (`TestClient`) y `MockTransport`.
+- Decisiones del usuario: devolver los contratos Pydantic de la API en vez de modelos propios o diccionarios.
+- Review (8): 7 corregidos: redirección (`http://` en Render) parseada como cuerpo, excepciones de httpx sin envolver,
+  un 404 ajeno a la API tomado por «sin previsión», `from energy_forecast import services` sin detectar, `API_URL`
+  vacío, *datetimes* sin zona leídos como UTC, y CRLF en `requirements*.txt` del 3.0. Pospuesto a la fase 5: *timeout*
+  de 10 s frente al arranque en frío de Render.
+- Error del agente: un salto de línea escapado que el *heredoc* convertía en real, al editar tests (fallaban al
+  importar, no en silencio); se corrigió con `Edit`.
+- Verificación: 695 passed; cliente contra uvicorn con `data/energy.db` (el `request_id` del 422 aparece en el log).
