@@ -25,7 +25,8 @@ pytestmark = pytest.mark.usefixtures("restore_root_logger")
 
 LAST_OBSERVATION = FORECAST_ORIGIN.to_pydatetime()
 SAVED_METRICS = {"best_model": "hgb", "metrics": {"hgb": {"mae": 50.0, "rmse": 70.0, "mape": 0.2}}}
-FIELDS = {"start", "end", "days", "verified_hours", "metrics", "mae_by_hour", "test_mae_mw", "mae_ratio",
+FIELDS = {"start", "end", "days", "verified_hours", "metrics", "mae_by_hour", "test_mae_mw", "mae_ratio", "drift",
+          "current_model_verified_hours", "current_model_mae_mw",
           "model_versions"}
 
 
@@ -78,6 +79,7 @@ def test_metrics_after_a_verified_forecast(client, predictions, validated_observ
     assert body["metrics"]["mae"] == pytest.approx(100.0)
     assert body["test_mae_mw"] == 50.0
     assert body["mae_ratio"] == pytest.approx(2.0)
+    assert body["drift"] is True
     assert body["model_versions"] == ["hgb-test-v1"]
     assert len(body["mae_by_hour"]) == HORIZON_HOURS  # one key per local hour, as strings in JSON
     assert body["end"] == LAST_OBSERVATION.isoformat().replace("+00:00", "Z")

@@ -13,20 +13,27 @@ from energy_forecast.infrastructure.ai_status import AIStatusRecorder
 from energy_forecast.infrastructure.db import create_db_engine, init_schema
 from energy_forecast.infrastructure.repositories import SqlPredictionRepository
 from energy_forecast.services.health import HealthService
-from tests.fakes import FakeModelStore, InMemoryObservationRepository, InMemoryPipelineRunRepository
+from energy_forecast.services.monitoring import MonitoringService
+from tests.fakes import (
+    FakeModelStore,
+    InMemoryObservationRepository,
+    InMemoryPipelineRunRepository,
+    InMemoryPredictionRepository,
+)
 from tests.infrastructure.test_prediction_repository_contract import make_forecast, make_summary
 
 pytestmark = pytest.mark.usefixtures("restore_root_logger")
 
-CHECKS = {"model", "database", "last_pipeline_run", "ai_provider"}
+CHECKS = {"model", "database", "last_pipeline_run", "ai_provider", "drift"}
 
 
 def test_health_is_200_and_lists_every_check():
     app = create_app(Settings(_env_file=None))
-    # Nothing ingested, no model, no runs: every check but the AI provider is degraded
+    # Nothing ingested, no model, no runs: every check is degraded but the AI provider and drift (no data yet)
+    observations, store, runs = InMemoryObservationRepository(), FakeModelStore(), InMemoryPipelineRunRepository()
+    monitoring = MonitoringService(observations, InMemoryPredictionRepository(), store, runs)
     app.dependency_overrides[get_health_service] = lambda: HealthService(
-        InMemoryObservationRepository(), FakeModelStore(), InMemoryPipelineRunRepository(), AIStatusRecorder(),
-        ai_provider="mock",
+        observations, store, runs, AIStatusRecorder(), ai_provider="mock", monitoring=monitoring,
     )
 
     response = TestClient(app).get("/health")
@@ -39,7 +46,7 @@ def test_health_is_200_and_lists_every_check():
     assert datetime.fromisoformat(body["ts"]).utcoffset() == timedelta(0)
     assert set(body["checks"]) == CHECKS
     assert all(set(check) == {"status", "detail"} for check in body["checks"].values())
-    assert {name for name, check in body["checks"].items() if check["status"] == "degraded"} == CHECKS - {"ai_provider"}
+    assert {name for name, check in body["checks"].items() if check["status"] == "degraded"} == CHECKS - {"ai_provider", "drift"}
 
 
 @pytest.fixture
@@ -80,6 +87,7 @@ def test_health_without_a_usable_database_is_still_200_and_creates_nothing(tmp_p
     assert response.status_code == 200
     checks = response.json()["checks"]
     assert checks["database"]["status"] == checks["last_pipeline_run"]["status"] == "degraded"
+    assert checks["drift"] == {"status": "ok", "detail": "no verdict: the database cannot be read"}  # reported once
     assert tmp_path.as_posix() not in response.text and str(tmp_path) not in response.text
     assert not (tmp_path / "missing").exists()
 

@@ -122,7 +122,8 @@ class _Unavailable:
 
 
 def build_health_service(settings: Settings, ai_status: AIStatusRecorder) -> HealthService:
-    """SQL repositories over a **read-only** engine + `JoblibModelStore` + the API's `AIStatusRecorder`.
+    """SQL repositories over a **read-only** engine + `JoblibModelStore` + the API's `AIStatusRecorder`, and a
+    `MonitoringService` over the same objects for the drift check.
 
     `/health` never changes the database: it creates neither the SQLite file nor the schema, so a database that
     does not exist yet, or a bad `DATABASE_URL`, is reported as a degraded check instead of an error.
@@ -130,14 +131,17 @@ def build_health_service(settings: Settings, ai_status: AIStatusRecorder) -> Hea
     try:
         engine = create_db_engine(settings.database_url, read_only=True)
         observations: Any = SqlObservationRepository(engine)
+        predictions: Any = SqlPredictionRepository(engine)
         runs: Any = SqlPipelineRunRepository(engine)
     except Exception as exc:
         logger.exception("Database engine for /health could not be created")
-        observations = runs = _Unavailable(exc)
+        observations = predictions = runs = _Unavailable(exc)
+    model_store = _model_store(settings)
     return HealthService(
         observations=observations,
-        model_store=_model_store(settings),
+        model_store=model_store,
         runs=runs,
         ai_status=ai_status,
         ai_provider=settings.ai_provider,
+        monitoring=MonitoringService(observations, predictions, model_store, runs),  # the drift check
     )

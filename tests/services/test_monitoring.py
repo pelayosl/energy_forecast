@@ -86,6 +86,18 @@ def test_live_error_of_a_verified_forecast(service, predictions, real):
     assert result.test_mae_mw == 50.0
     assert result.mae_ratio == pytest.approx(2.0)
     assert result.model_versions == ("hgb-test-v1",)
+    assert result.drift is True  # 24 verified hours of the current model at 2 × the test MAE
+    assert result.current_model_verified_hours == HORIZON_HOURS
+
+
+def test_drift_ignores_the_hours_of_a_previous_model(observations, predictions, real, small_trained_model):
+    predictions.save(forecast_off_by(real, LAST_OBSERVATION - timedelta(hours=HORIZON_HOURS), 100.0, "hgb-old"))
+    retrained = FakeModelStore(StoredModel(model=small_trained_model, version="hgb-new", metrics=SAVED_METRICS))
+
+    result = MonitoringService(observations, predictions, retrained, InMemoryPipelineRunRepository()).error_metrics()
+
+    assert result.mae_ratio == pytest.approx(2.0)  # the window still shows the old model's error
+    assert (result.current_model_verified_hours, result.drift) == (0, None)
 
 
 def test_window_ends_at_the_last_known_demand_and_spans_whole_days(service):

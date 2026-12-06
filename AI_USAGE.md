@@ -122,3 +122,14 @@
   conexión (SQLite local, D2) y compartir el modelo entre servicios (~2 MB por copia).
 - Verificación: 647 passed; uvicorn contra `data/energy.db` con `AI_MOCK_MODE=down`: `/explain` 502 → `ai_provider`
   `degraded`; `last_pipeline_run` `degraded` (última ejecución hace 100 h).
+
+### 2.4 — Señal de deriva
+- Hecho: regla pura `is_drift` (MAE en vivo > 1,5 × MAE de test); campo `drift` en `/metrics` y comprobación `drift`
+  en `/health`.
+- Decisiones del usuario: comprobación propia que cuenta para `degraded`; sin veredicto con menos de 24 horas
+  verificadas; en `/metrics?days=N`, sobre la misma ventana; tras la review, solo cuentan las horas del modelo actual.
+- Review (6): 5 corregidos, el principal: tras reentrenar, las horas del modelo anterior se comparaban con el MAE de
+  test del nuevo y `/health` seguía pidiendo reentrenar hasta 7 días (el usuario eligió contar solo el modelo actual).
+  También: un segundo fallo y una traza extra si la BD no se lee, detalle contradictorio con MAE de test 0 o redondeo
+  a «1.50», ventana copiada en vez de importada. Rechazado: mover helpers de tests (es el patrón del repo).
+- Verificación: 667 passed; uvicorn contra `data/energy.db`: 72 horas del modelo actual, ratio 1,16 → `drift: false`.

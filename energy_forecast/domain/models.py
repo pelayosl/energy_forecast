@@ -126,7 +126,9 @@ class LiveMetrics(DomainModel):
     known real demand. With none yet, `metrics`, `mae_by_hour` and `mae_ratio` are `None`: not an error.
     `test_mae_mw` is the test MAE of the saved model (`None` without a model); `mae_ratio` = live MAE / test MAE.
     `model_versions` lists the models behind the verified hours, oldest first: after a retrain the window can mix
-    several, and the last one is the most recent.
+    several, and the last one is the most recent. `drift`: live MAE > 1.5 × test MAE over the hours of this window
+    predicted by the **current** model (`current_model_*`); `None` without a test MAE or with fewer than 24 such hours
+    (`domain.monitoring.is_drift`).
     """
     start: datetime
     end: datetime
@@ -137,6 +139,9 @@ class LiveMetrics(DomainModel):
     test_mae_mw: float | None = Field(ge=0)
     mae_ratio: float | None = Field(ge=0)
     model_versions: tuple[str, ...]
+    current_model_verified_hours: int = Field(ge=0)
+    current_model_mae_mw: float | None = Field(ge=0)
+    drift: bool | None
 
 
 RunKind = Literal["ingest", "train", "forecast"]
@@ -170,6 +175,7 @@ class HealthChecks(DomainModel):
     database: HealthCheck
     last_pipeline_run: HealthCheck
     ai_provider: HealthCheck
+    drift: HealthCheck
 
 
 class HealthReport(DomainModel):

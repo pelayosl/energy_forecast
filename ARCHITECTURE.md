@@ -163,7 +163,7 @@ reglas que el CLI: `origin` sin zona horaria es UTC, se convierte a UTC y debe c
 hora con demanda en la BD. Campos desconocidos → 422 (una errata como `explian` no se ignora en silencio).
 **`/health`** ([`services/health.py`](energy_forecast/services/health.py)) responde **siempre 200** (un servicio
 `degraded` sigue sirviendo y Render no debe reiniciarlo): `{status: ok|degraded, version, ts, checks: {model, database,
-last_pipeline_run, ai_provider}}`, cada comprobación `{status, detail}`; `status` es `degraded` si alguna lo es. Solo
+last_pipeline_run, ai_provider, drift}}`, cada comprobación `{status, detail}`; `status` es `degraded` si alguna lo es. Solo
 estado conocido y barato: nunca llama a Open-Meteo ni al proveedor de IA. `detail` es un texto fijo corto (como mucho
 el tipo de excepción), nunca un mensaje con rutas; la causa de un fallo inesperado va al log.
 
@@ -173,6 +173,7 @@ el tipo de excepción), nunca un mensaje con rutas; la causa de un fallo inesper
 | `database` | No se puede leer (no existe, aún no tiene tablas o `DATABASE_URL` no vale) o no hay observaciones («run ingest»). `/health` usa un motor de **solo lectura**: no crea el fichero, la carpeta ni el esquema |
 | `last_pipeline_run` | Nunca se ejecutó; la última ejecución de algún tipo falló; alguna lleva más de 2 h en `running` (proceso matado); o la más reciente de cualquier tipo tiene más de 36 h (decisiones del usuario, paso 2.3) |
 | `ai_provider` | La última llamada a la IA **de este proceso** (de `/forecast` o `/explain`) falló. Sin llamadas desde el arranque: `ok`. Lo registra un `AIStatusRecorder` en memoria que envuelve al cliente de IA ([`infrastructure/ai_status.py`](energy_forecast/infrastructure/ai_status.py)); se pierde al reiniciar |
+| `drift` | `/metrics` de los últimos 7 días marca `drift: true` (ver abajo). Sin MAE de test o con menos de 24 horas verificadas: `ok` («not enough data»). Cuenta para el `status` global (decisión del usuario, paso 2.4) |
 
 **Endpoints de lectura** ([`services/queries.py`](energy_forecast/services/queries.py), `ForecastQueryService`):
 no escriben ni llaman a servicios externos, así que siguen funcionando con Open-Meteo o el proveedor de IA caídos.
@@ -188,7 +189,13 @@ no escriben ni llaman a servicios externos, así que siguen funcionando con Open
 **`/metrics`** ([`services/monitoring.py`](energy_forecast/services/monitoring.py), cálculo puro en
 [`domain/monitoring.py`](energy_forecast/domain/monitoring.py)). Respuesta `{start, end, days, verified_hours,
 metrics: {mae, rmse, mape} | null, mae_by_hour: {hora local: MAE} | null, test_mae_mw | null, mae_ratio | null,
-model_versions}`. La ventana son `days` días completos (`days` × 24 horas) que terminan en la última hora con demanda
+model_versions, current_model_verified_hours, current_model_mae_mw | null, drift | null}`. **`drift`** (regla
+`is_drift` en el dominio, paso 2.4): `true` si el MAE en vivo supera 1,5 × el MAE de test, en la misma ventana de la
+respuesta pero **solo con las horas que predijo el modelo actual** (`current_model_*`): tras un reentrenamiento, las
+horas del modelo anterior no se comparan con el MAE de test del nuevo. `null` sin MAE de test o con menos de 24 de esas
+horas, porque con pocas el MAE es ruidoso (decisiones del usuario). `mae_ratio` sigue usando todas las horas
+verificadas, así que justo tras reentrenar puede mostrar un ratio alto junto a `drift: null`. Con la ventana por defecto
+(7 días) coincide con la comprobación `drift` de `/health`. La ventana son `days` días completos (`days` × 24 horas) que terminan en la última hora con demanda
 conocida: las posteriores aún no se pueden verificar. Una hora está **verificada** si tiene predicción guardada y
 demanda real conocida; si varias ejecuciones la predijeron, cuenta la más reciente, con la misma regla que `/history`
 (`latest_prediction_per_hour`), así que el dashboard dibuja exactamente las predicciones cuyo error se calcula y una

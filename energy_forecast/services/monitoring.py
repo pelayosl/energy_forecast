@@ -73,9 +73,10 @@ class MonitoringService:
         start = end - timedelta(days=days) + timedelta(hours=1)
 
         real = self._observations.range(start, end).set_index(TIME_COLUMN)[TARGET_COLUMN]
+        version, test_mae = self._current_model()
         return live_metrics(
             real, self._predictions.between(start, end), start=start, end=end, days=days,
-            test_mae_mw=self._test_mae(),
+            test_mae_mw=test_mae, current_model_version=version,
         )
 
     def pipeline_status(self, kind: str | None = None, limit: int = DEFAULT_RUNS) -> PipelineStatus:
@@ -91,8 +92,10 @@ class MonitoringService:
             runs=tuple(_public_run(run) for run in self._runs.recent(kind, limit=limit)),
         )
 
-    def _test_mae(self) -> float | None:
+    def _current_model(self) -> tuple[str | None, float | None]:
+        """Version and test MAE of the saved model, `(None, None)` without one."""
         try:
-            return best_model_test_mae(self._model_store.load().metrics)
+            stored = self._model_store.load()
         except ModelNotFoundError:
-            return None
+            return None, None
+        return stored.version, best_model_test_mae(stored.metrics)

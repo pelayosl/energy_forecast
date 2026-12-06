@@ -72,12 +72,12 @@ Fix these before writing the API, in `ARCHITECTURE.md`, with a test each:
 
 | Endpoint | Method | Service | Success | Errors |
 |---|---|---|---|---|
-| `/health` | GET | `HealthService` (only cheap, known state) | 200 `{status: ok\|degraded, version, checks: {model, database, last_pipeline_run, ai_provider}}` | always 200 (course "option A": Render must not restart on `degraded`) |
+| `/health` | GET | `HealthService` (only cheap, known state) | 200 `{status: ok\|degraded, version, checks: {model, database, last_pipeline_run, ai_provider, drift}}` | always 200 (course "option A": Render must not restart on `degraded`) |
 | `/forecast` | POST `{origin?, explain=true}` | `ForecastService.forecast` | 200 `Forecast` | 422 invalid input / insufficient history · 503 no model · 502 Open-Meteo failed · 504 timeout · 500 |
 | `/forecast/latest` | GET | `PredictionRepository` | 200 last stored `Forecast` (no recompute; what the dashboard shows by default) | 404 none yet |
 | `/history` | GET `?start&end` (max window, e.g. 31 days) | `ObservationRepository` + `PredictionRepository` | 200 hourly real `load_mw` and stored predictions | 422 bad/too large range |
 | `/explain` | POST `{origin?}` (only stored forecasts: a client-sent `Forecast` was dropped in 1.3b) | `ForecastSummary` + `AIClient` | 200 `{origin, explanation, provider, ai_model}` | 404 no stored forecast · 409 stored before summaries existed · 502 provider down · 504 timeout (**no** silent fallback here, so the controlled-failure demo is visible) |
-| `/metrics` | GET `?days=7` | `MonitoringService` | 200 live MAE/RMSE/MAPE vs test MAE, MAE by hour, n predictions verified | 422 |
+| `/metrics` | GET `?days=7` | `MonitoringService` | 200 live MAE/RMSE/MAPE vs test MAE, MAE by hour, n predictions verified, `drift` | 422 |
 | `/model` | GET | `ModelStore` metadata | 200 `model_version`, test metrics, training periods, features | 503 no model |
 | `/pipeline/status` | GET `?kind&limit=20` | `MonitoringService.pipeline_status` | 200 `{last: {ingest, train, forecast}, runs: [...]}` (newest first) | 422 unknown `kind` / `limit` not in 1..100 |
 | `/pipeline/run` | POST, `Authorization: Bearer $PIPELINE_TOKEN` | `cli.pipeline` logic | 202 run id | 401 · 409 already running (D3) |
@@ -196,7 +196,7 @@ Each row: files → tests → done criteria. Mark the row ✅ in this file when 
 | 2.1 ✅ | `MonitoringService.error_metrics` (join predictions with observations by hour, reuse `domain/evaluation.py`), plus MAE by hour and "live MAE / test MAE" ratio; `/metrics` | service tests with in-memory repos (known errors → known MAE) | `/metrics` returns real numbers after a few forecasts. Also done here: model cache in `JoblibModelStore` (reload only when `model.joblib` changes) |
 | 2.2 ✅ | `PipelineRunRepository.recent(kind, limit)`; `/pipeline/status`; decide whether `/explain` calls are recorded as an `explain` run kind (left out in 1.3b). **Decided by the user (2026-12-04): no `explain` run kind**; `pipeline_runs` stays the batch-pipeline log and AI call status belongs to the `ai_provider` check of 2.3 | repo contract tests | Last ingest/train/forecast runs visible |
 | 2.3 ✅ | Actionable `/health`: checks `model` (file exists / loaded), `database` (cheap `SELECT 1`; done with `latest_time()`, which also needs data), `last_pipeline_run` (failed or older than 36 h → degraded), `ai_provider` (last known AI call status, no live call); `version` from package. **Decided by the user (2026-12-04):** `ai_provider` from an in-process recorder around the AI client (sees `/forecast` and `/explain`); `last_pipeline_run` is degraded if the latest run of any kind failed, the newest run is older than 36 h, or a run is `running` for more than 2 h; never run = degraded | tests forcing each check to `degraded` | `/health` never calls Open-Meteo/NVIDIA and still says what's wrong |
-| 2.4 | Drift signal: if live MAE over the last 7 days > 1.5 × test MAE, `/metrics` flags `drift: true` and `/health` reports it | unit test of the rule | Shown in the dashboard ops view |
+| 2.4 ✅ | Drift signal: if live MAE over the last 7 days > 1.5 × test MAE, `/metrics` flags `drift: true` and `/health` reports it. **Decided by the user (2026-12-04):** a separate `drift` check in `/health` that counts toward `degraded`; no verdict (`null`) under 24 verified hours; `/metrics?days=N` computes it over its own window; only the hours predicted by the current model count (so a retrain is not judged by the old model's errors). The dashboard part is done in 3.3 | unit test of the rule | Shown in the dashboard ops view |
 
 ### Phase 3 — Dashboard (requirement 5, mandatory) — Streamlit (D1)
 
