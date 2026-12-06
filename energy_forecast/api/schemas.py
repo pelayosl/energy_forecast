@@ -9,6 +9,8 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict
 
+from energy_forecast.domain.models import CheckStatus, HealthChecks
+
 # Outside these years pandas cannot hold the timestamps (and `astimezone` overflows near year 1): a 422, not a 500.
 # Generous on purpose: the data window itself is checked by the services (`insufficient_history`, `/history` limits).
 MIN_YEAR = 2000
@@ -27,9 +29,11 @@ UtcDatetime = Annotated[datetime, AfterValidator(_to_utc)]
 
 
 class HealthResponse(BaseModel):
-    status: str
+    """Always 200: a `degraded` service keeps serving (Render must not restart it); `checks` say what is wrong."""
+    status: CheckStatus  # `degraded` if any check is
     version: str
     ts: datetime
+    checks: HealthChecks
 
 
 def _on_the_hour(origin: datetime) -> datetime:
@@ -76,5 +80,3 @@ class ErrorResponse(BaseModel):
 
     error: ErrorDetail
 
-
-# TODO (2.1, 2.2): schemas of `/metrics` and `/pipeline/status`.

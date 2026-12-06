@@ -1,7 +1,7 @@
 """Domain contracts (Pydantic) that cross layers and are serialized to JSON."""
 
 from datetime import datetime, timedelta
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -117,3 +117,74 @@ class TrainingResult(DomainModel):
     test_start: datetime
     test_end: datetime
     features: tuple[str, ...]
+
+
+class LiveMetrics(DomainModel):
+    """Error of the stored forecasts against the real demand ingested afterwards, over `[start, end]` (`/metrics`).
+
+    Only "verified" hours count: those with a stored prediction (the most recent one per hour, as in `History`) and
+    known real demand. With none yet, `metrics`, `mae_by_hour` and `mae_ratio` are `None`: not an error.
+    `test_mae_mw` is the test MAE of the saved model (`None` without a model); `mae_ratio` = live MAE / test MAE.
+    `model_versions` lists the models behind the verified hours, oldest first: after a retrain the window can mix
+    several, and the last one is the most recent. `drift`: live MAE > 1.5 × test MAE over the hours of this window
+    predicted by the **current** model (`current_model_*`); `None` without a test MAE or with fewer than 24 such hours
+    (`domain.monitoring.is_drift`).
+    """
+    start: datetime
+    end: datetime
+    days: int = Field(ge=1)
+    verified_hours: int = Field(ge=0)
+    metrics: ModelMetrics | None
+    mae_by_hour: dict[int, float] | None  # local hour (0-23) → MAE, only the hours with verified predictions
+    test_mae_mw: float | None = Field(ge=0)
+    mae_ratio: float | None = Field(ge=0)
+    model_versions: tuple[str, ...]
+    current_model_verified_hours: int = Field(ge=0)
+    current_model_mae_mw: float | None = Field(ge=0)
+    drift: bool | None
+
+
+RunKind = Literal["ingest", "train", "forecast"]
+RunStatus = Literal["running", "ok", "error"]
+
+
+class PipelineRun(DomainModel):
+    """One row of the run log (`pipeline_runs`), as the API shows it. `finished_at` is `None` while `running`;
+    `error` is only the exception type of a failed run (e.g. `FileNotFoundError`; its message, which can hold local
+    paths, stays in the database and the logs) and `None` otherwise."""
+    run_id: str
+    kind: RunKind
+    status: RunStatus
+    started_at: datetime
+    finished_at: datetime | None
+    rows: int = Field(ge=0)
+    error: str | None
+
+
+CheckStatus = Literal["ok", "degraded"]
+
+
+class HealthCheck(DomainModel):
+    """One check of `/health`. `detail` is a short fixed text for people (never a raw error message or a path)."""
+    status: CheckStatus
+    detail: str
+
+
+class HealthChecks(DomainModel):
+    model: HealthCheck
+    database: HealthCheck
+    last_pipeline_run: HealthCheck
+    ai_provider: HealthCheck
+    drift: HealthCheck
+
+
+class HealthReport(DomainModel):
+    """`degraded` if any check is."""
+    status: CheckStatus
+    checks: HealthChecks
+
+
+class PipelineStatus(DomainModel):
+    """`/pipeline/status`: the last run of each kind (`None` if it never ran) and the latest runs, newest first."""
+    last: dict[RunKind, PipelineRun | None]
+    runs: tuple[PipelineRun, ...]

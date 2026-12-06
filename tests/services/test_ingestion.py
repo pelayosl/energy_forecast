@@ -28,7 +28,11 @@ def test_ingestion_writes_valid_rows_and_reports(invalid_observations):
     assert report.rows_valid == len(invalid_observations) - 3
     assert report.rows_written == report.rows_valid
     assert len(observations.range()) == report.rows_valid
-    assert runs.get("run-1") == {"run_id": "run-1", "kind": "ingest", "status": "ok", "rows": report.rows_written, "error": None}
+    run = runs.get("run-1")
+    assert {key: run[key] for key in ("run_id", "kind", "status", "rows", "error")} == {
+        "run_id": "run-1", "kind": "ingest", "status": "ok", "rows": report.rows_written, "error": None
+    }
+    assert run["finished_at"] >= run["started_at"]
 
 
 def test_ingestion_is_idempotent(hourly_observations):

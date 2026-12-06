@@ -5,6 +5,9 @@ real demand ingested afterwards). Pairs where the real or the predicted value is
 ignored: e.g. the hours of the April 2025 blackout have no real demand to compare with.
 """
 
+import math
+from typing import Any
+
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
@@ -61,3 +64,14 @@ def mae_by_hour(y_true: pd.Series, y_pred: ArrayLike) -> dict[int, float]:
     errors = pd.Series(np.abs(y_true.to_numpy(dtype=float) - pred), index=y_true.index).dropna()
     local_hour = errors.index.tz_convert(LOCAL_TIMEZONE).hour
     return {int(hour): float(value) for hour, value in errors.groupby(local_hour).mean().items()}
+
+
+def best_model_test_mae(saved_metrics: dict[str, Any]) -> float | None:
+    """Test MAE of the saved model, from the metrics `train` stores with it (`None` if they are missing or malformed,
+    e.g. a model saved by an older `train`, or not a finite non-negative number): the reference the explanation and
+    `/metrics` compare against."""
+    try:
+        value = float(saved_metrics["metrics"][saved_metrics["best_model"]]["mae"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value >= 0 else None  # `json` reads NaN / Infinity happily

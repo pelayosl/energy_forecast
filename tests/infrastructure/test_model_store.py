@@ -2,6 +2,7 @@
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import joblib
@@ -13,6 +14,7 @@ from energy_forecast.domain.errors import ModelNotFoundError
 from energy_forecast.domain.features import build_training_frame
 from energy_forecast.domain.models import ModelMetrics
 from energy_forecast.domain.validator import validate_observations
+from energy_forecast.infrastructure import model_store
 from energy_forecast.infrastructure.model_store import JoblibModelStore, StoredModel
 from tests.fakes import FakeModelStore
 
@@ -126,6 +128,82 @@ def test_load_warns_when_sklearn_version_differs(store, paths, small_trained_mod
         store.load()
 
     assert "scikit-learn 0.0.1" in caplog.text
+
+
+# ---------------------------------------------------------------- cache (reloaded only when the file changes)
+
+
+@pytest.fixture
+def joblib_loads(monkeypatch):
+    """Counts the real deserialisations of `model.joblib`."""
+    calls = []
+    real_load = model_store.joblib.load
+
+    def counting_load(path):
+        calls.append(path)
+        return real_load(path)
+
+    monkeypatch.setattr(model_store.joblib, "load", counting_load)
+    return calls
+
+
+def test_second_load_reuses_the_model_without_reading_the_file(store, small_trained_model, joblib_loads):
+    store.save(small_trained_model, "hgb", METRICS)
+
+    first, second = store.load(), store.load()
+
+    assert second is first
+    assert len(joblib_loads) == 1
+
+
+def test_a_new_save_is_loaded(store, paths, small_trained_model, joblib_loads):
+    store.save(small_trained_model, "hgb", METRICS)
+    store.load()
+    later = JoblibModelStore(*paths, clock=lambda: SAVED_AT + timedelta(hours=1))
+    version = later.save(small_trained_model, "ridge", {})  # e.g. `train` in another process
+
+    assert store.load().version == version
+    assert len(joblib_loads) == 2
+
+
+def test_a_deleted_model_is_not_served_from_the_cache(store, paths, small_trained_model):
+    store.save(small_trained_model, "hgb", METRICS)
+    store.load()
+    paths[0].unlink()
+
+    with pytest.raises(ModelNotFoundError):
+        store.load()
+
+
+def test_a_corrupted_file_is_not_served_from_the_cache(store, paths, small_trained_model):
+    store.save(small_trained_model, "hgb", METRICS)
+    store.load()
+    paths[0].write_bytes(b"not a pickle")
+
+    with pytest.raises(ModelNotFoundError, match="could not be loaded"):
+        store.load()
+
+
+def test_the_sklearn_version_warning_is_logged_once_per_file(store, paths, small_trained_model, caplog):
+    model_path, _ = paths
+    store.save(small_trained_model, "hgb", {})
+    joblib.dump({**joblib.load(model_path), "sklearn_version": "0.0.1"}, model_path)
+
+    with caplog.at_level(logging.WARNING):
+        store.load()
+        store.load()
+
+    assert caplog.text.count("scikit-learn 0.0.1") == 1
+
+
+def test_concurrent_first_loads_read_the_file_once(store, small_trained_model, joblib_loads):
+    store.save(small_trained_model, "hgb", METRICS)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        loaded = list(pool.map(lambda _: store.load(), range(8)))
+
+    assert len(joblib_loads) == 1
+    assert all(model is loaded[0] for model in loaded)
 
 
 # ---------------------------------------------------------------- contract shared with the fake

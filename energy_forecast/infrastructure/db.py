@@ -4,6 +4,7 @@ Datetimes are stored as naive UTC (`DateTime` without timezone) so the same sche
 which has no timezone type, and in Postgres. The repositories convert them back to tz-aware UTC.
 """
 
+import sqlite3
 from pathlib import Path
 
 from sqlalchemy import Column, DateTime, Float, Integer, MetaData, String, Table, Text, create_engine, make_url
@@ -80,16 +81,25 @@ pipeline_runs = Table(
 )
 
 
-def create_db_engine(database_url: str) -> Engine:
+def create_db_engine(database_url: str, read_only: bool = False) -> Engine:
     """Creates the engine from `DATABASE_URL` (SQLite locally; Postgres possible in Project III).
 
     For a SQLite file, its folder is created if it does not exist, and connections are not pooled (`NullPool`):
     each one is closed when released, so no open file handles are left behind if the engine is never
     disposed (e.g. in a CLI). Opening a SQLite connection is cheap.
+
+    `read_only` (for `/health`): a SQLite file is opened in `mode=ro` and nothing is created, neither the folder
+    nor the file, so connecting fails if the database does not exist yet. Other databases are not changed.
     """
     url = make_url(database_url)
     if url.get_backend_name() == "sqlite" and url.database not in (None, "", ":memory:"):
-        Path(url.database).parent.mkdir(parents=True, exist_ok=True)
+        path = Path(url.database).resolve()
+        if read_only:
+            return create_engine(
+                "sqlite://", poolclass=NullPool,
+                creator=lambda: sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, check_same_thread=False),
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
         return create_engine(url, poolclass=NullPool) # NullPool closes the connection when released
     return create_engine(url)
 

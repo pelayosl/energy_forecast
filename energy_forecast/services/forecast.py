@@ -1,7 +1,6 @@
 """Use case: 24 h forecast with explanation. Used by the `forecast` CLI (Project II) and the API (Project III)."""
 
 from datetime import datetime
-from typing import Any
 
 from energy_forecast.domain.errors import (
     ExternalServiceError,
@@ -9,6 +8,7 @@ from energy_forecast.domain.errors import (
     InsufficientHistoryError,
     SummaryNotStoredError,
 )
+from energy_forecast.domain.evaluation import best_model_test_mae
 from energy_forecast.domain.features import build_inference_frame, check_history
 from energy_forecast.domain.models import Forecast, ForecastSummary
 from energy_forecast.domain.predictor import predict_forecast
@@ -27,14 +27,6 @@ from energy_forecast.logging_config import get_logger
 logger = get_logger("forecast")
 
 FALLBACK_PROVIDER = "mock-fallback"
-
-
-def _model_mae(metrics: dict[str, Any]) -> float | None:
-    """Test MAE of the saved model, from the metrics saved by `train` (`None` if they are missing)."""
-    try:
-        return float(metrics["metrics"][metrics["best_model"]]["mae"])
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 class ForecastService:
@@ -133,7 +125,7 @@ class ForecastService:
         forecast = predict_forecast(stored.model, features, origin, stored.version)
         # The figures the explanation will quote, from the same history, weather and model as the prediction
         try:
-            summary = summarize_forecast(forecast, history, weather_forecast, _model_mae(stored.metrics))
+            summary = summarize_forecast(forecast, history, weather_forecast, best_model_test_mae(stored.metrics))
         except ValueError as exc:
             if summary_required:
                 raise

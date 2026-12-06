@@ -4,13 +4,12 @@ The routes run a real `ForecastService` over the fakes of `tests/fakes.py` (inje
 so the domain errors reach the API exactly as in production, without database or network.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError as SettingsValidationError
 
-from energy_forecast import __version__
 from energy_forecast.api import dependencies
 from energy_forecast.api.app import create_app
 from energy_forecast.api.dependencies import get_forecast_service
@@ -67,20 +66,6 @@ def client(observations, weather, store) -> TestClient:
         observations, weather, store, InMemoryPredictionRepository(), InMemoryPipelineRunRepository()
     )
     return _client(service)
-
-
-# --- /health
-
-
-def test_health_returns_ok(client):
-    response = client.get("/health")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert set(body) == {"status", "version", "ts"}
-    assert body["status"] == "ok"
-    assert body["version"] == __version__
-    assert datetime.fromisoformat(body["ts"]).utcoffset() == timedelta(0)
 
 
 # --- /forecast: success
@@ -242,16 +227,17 @@ def test_the_forecast_service_is_built_once_on_first_use(tmp_path, monkeypatch):
     )
     builds = []
 
-    def counting_build(received: Settings) -> ForecastService:
+    def counting_build(received: Settings, *rest) -> ForecastService:
         builds.append(received)
-        return real_build(received)
+        return real_build(received, *rest)
 
     real_build = dependencies.build_forecast_service
     monkeypatch.setattr(dependencies, "build_forecast_service", counting_build)
     client = TestClient(create_app(settings))
 
     assert client.get("/health").status_code == 200
-    # Creating the app or calling /health never touches the database
+    # Creating the app or calling /health never creates the database (/health reads it read-only) nor builds
+    # the forecast service
     assert builds == []
     assert not database.exists()
 

@@ -11,6 +11,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from energy_forecast.domain.errors import ModelNotFoundError, ValidationError
 from energy_forecast.domain.models import Forecast, History, HistoryHour, TrainingResult
+from energy_forecast.domain.monitoring import latest_prediction_per_hour
 from energy_forecast.domain.schema import TARGET_COLUMN, TIME_COLUMN
 from energy_forecast.infrastructure.model_store import ModelStore
 from energy_forecast.infrastructure.repositories import ObservationRepository, PredictionRepository
@@ -50,13 +51,7 @@ class ForecastQueryService:
             raise ValidationError(f"The window cannot be longer than {MAX_HISTORY_WINDOW.days} days")
 
         real = self._observations.range(start, end).set_index(TIME_COLUMN)[TARGET_COLUMN].rename("load_mw")
-        predicted = (
-            self._predictions.between(start, end)
-            # Latest origin = shortest lead time; for reruns of the same origin, the one saved last
-            .sort_values(["origin", "created_at"], kind="stable")
-            .drop_duplicates("target_time_utc", keep="last")
-            .set_index("target_time_utc")["predicted_mw"]
-        )
+        predicted = latest_prediction_per_hour(self._predictions.between(start, end))["predicted_mw"]
         hours = pd.concat([real, predicted], axis=1).sort_index()
         # NaN (demand unknown, no prediction) → None, the JSON null of the contract
         hours = hours.astype(object).where(hours.notna(), None)
