@@ -133,3 +133,11 @@
   También: un segundo fallo y una traza extra si la BD no se lee, detalle contradictorio con MAE de test 0 o redondeo
   a «1.50», ventana copiada en vez de importada. Rechazado: mover helpers de tests (es el patrón del repo).
 - Verificación: 667 passed; uvicorn contra `data/energy.db`: 72 horas del modelo actual, ratio 1,16 → `drift: false`.
+
+### 3.0 — Streamlit y su skill oficial
+- Hecho: `streamlit>=1.68,<2` en `requirements.txt`; `httpx` pasa de dev a runtime (cliente del dashboard, 3.1);
+  skill `developing-with-streamlit` copiada a `.claude/skills/` y nota en `AGENTS.md` (ignorar uv, Snowflake, `secrets.toml`).
+- Decisiones del usuario: las tres versiones/opciones propuestas (cota de Streamlit, `httpx` frente a `requests`, copiar la skill).
+- Error del agente: `streamlit skills --yes` no pudo crear enlaces simbólicos y la instaló global; se copió al repo y
+  se borró la copia global para no duplicar el nombre.
+- Verificación: `pip check` sin conflictos; 663 passed; la skill aparece en Claude Code.

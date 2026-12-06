@@ -51,3 +51,7 @@ Tests need no keys or network: `AI_PROVIDER=mock` is the default and external cl
 
 - FastAPI official skill: ignore its FastAPI Cloud, `fastapi` CLI, uv and OpenTelemetry advice. We deploy on Render
   with `uvicorn`, install with pip and log with the stdlib `logging` (decisions D2, D4).
+- Streamlit official skill (`developing-with-streamlit`, copied from the `streamlit` 1.68 package because Windows
+  without Developer Mode can't create the symlinks; re-copy after upgrading Streamlit): ignore its uv /
+  `pyproject.toml`, Snowflake, `st.connection` and `secrets.toml` advice. We install with pip, and the dashboard
+  reads `API_URL` from the environment and only talks HTTP to the API.

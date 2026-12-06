@@ -202,7 +202,7 @@ Each row: files → tests → done criteria. Mark the row ✅ in this file when 
 
 | # | What | Tests | Done when |
 |---|---|---|---|
-| 3.0 | Add bounded `streamlit` to the requirements (ask first, §6 step 5), then `streamlit skills --yes` (§6.1); use `dataviz` for chart choices in 3.2–3.3 | — | `/developing-with-streamlit` loads in Claude Code |
+| 3.0 ✅ | Add bounded `streamlit` to the requirements (ask first, §6 step 5), then `streamlit skills --yes` (§6.1); use `dataviz` for chart choices in 3.2–3.3. **Decided by the user (2026-12-06):** `streamlit>=1.68,<2` in `requirements.txt`; `httpx` moved to runtime for the dashboard client (3.1); skill copied into `.claude/skills/` (no symlinks on Windows without Developer Mode) | — | `/developing-with-streamlit` loads in Claude Code |
 | 3.1 | `dashboard/api_client.py`: typed HTTP client to the API (`API_URL` env, timeouts, error body parsing) — the dashboard's only data source | tests with `httpx.MockTransport` / a `TestClient`-backed transport against the real app | No import of `energy_forecast.infrastructure` from `dashboard/` (test that asserts it) |
 | 3.2 | **Product view**: latest forecast chart (24 h, local time) vs last week's real demand, peak/valley cards, AI explanation with provider badge, "Run forecast" button (`POST /forecast`), history explorer (`/history`) | logic helpers unit-tested (data shaping kept out of Streamlit callbacks) | Usable end to end against the local API |
 | 3.3 | **Operations view**: `/health` checks with colours, live error metrics + MAE by hour vs test (`/metrics`), drift flag, pipeline runs table (`/pipeline/status`), model card (`/model`), last request ids on errors | same | Ops view shows a provoked failure (`AI_MOCK_MODE=down`) |
