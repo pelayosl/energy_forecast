@@ -20,6 +20,8 @@ python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt   # Wi
 python -m pytest -q -m "not integration"     # fast suite, no network, what CI runs
 python -m pytest -q                          # everything, incl. the pipeline integration test on data/*_sample.csv
 python -m energy_forecast.cli.ingest | train | forecast | pipeline     # CLIs (exit codes 0/1/2)
+python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log   # API on :8000 (own access log)
+python -m streamlit run dashboard/app.py    # dashboard on :8501 (API_URL, default the local API); `-m` puts the root on sys.path
 ```
 
 Tests need no keys or network: `AI_PROVIDER=mock` is the default and external clients have fakes in `tests/fakes.py`.
@@ -51,3 +53,7 @@ Tests need no keys or network: `AI_PROVIDER=mock` is the default and external cl
 
 - FastAPI official skill: ignore its FastAPI Cloud, `fastapi` CLI, uv and OpenTelemetry advice. We deploy on Render
   with `uvicorn`, install with pip and log with the stdlib `logging` (decisions D2, D4).
+- Streamlit official skill (`developing-with-streamlit`, copied from the `streamlit` 1.68 package because Windows
+  without Developer Mode can't create the symlinks; re-copy after upgrading Streamlit): ignore its uv /
+  `pyproject.toml`, Snowflake, `st.connection` and `secrets.toml` advice. We install with pip, and the dashboard
+  reads `API_URL` from the environment and only talks HTTP to the API.

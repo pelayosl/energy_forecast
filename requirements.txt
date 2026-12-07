@@ -14,3 +14,5 @@ pydantic-settings>=2.16,<3
 python-dotenv>=1.2,<2
 fastapi>=0.165,<1
 uvicorn>=0.54,<1
+httpx>=0.28,<1   # dashboard HTTP client to the API (also fastapi.testclient)
+streamlit>=1.68,<2

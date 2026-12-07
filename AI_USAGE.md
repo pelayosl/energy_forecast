@@ -133,3 +133,68 @@
   También: un segundo fallo y una traza extra si la BD no se lee, detalle contradictorio con MAE de test 0 o redondeo
   a «1.50», ventana copiada en vez de importada. Rechazado: mover helpers de tests (es el patrón del repo).
 - Verificación: 667 passed; uvicorn contra `data/energy.db`: 72 horas del modelo actual, ratio 1,16 → `drift: false`.
+
+### 3.0 — Streamlit y su skill oficial
+- Hecho: `streamlit>=1.68,<2` en `requirements.txt`; `httpx` pasa de dev a runtime (cliente del dashboard, 3.1);
+  skill `developing-with-streamlit` copiada a `.claude/skills/` y nota en `AGENTS.md` (ignorar uv, Snowflake, `secrets.toml`).
+- Decisiones del usuario: las tres versiones/opciones propuestas (cota de Streamlit, `httpx` frente a `requests`, copiar la skill).
+- Error del agente: `streamlit skills --yes` no pudo crear enlaces simbólicos y la instaló global; se copió al repo y
+  se borró la copia global para no duplicar el nombre.
+- Verificación: `pip check` sin conflictos; 663 passed; la skill aparece en Claude Code.
+
+### 3.1 — Cliente HTTP del dashboard
+- Hecho: `ApiClient` con un método por endpoint, `X-Request-ID` y `User-Agent` propios en cada llamada, errores como
+  `ApiError` / `ApiUnavailableError` con su `request_id`; tests contra la app real (`TestClient`) y `MockTransport`.
+- Decisiones del usuario: devolver los contratos Pydantic de la API en vez de modelos propios o diccionarios.
+- Review (8): 7 corregidos: redirección (`http://` en Render) parseada como cuerpo, excepciones de httpx sin envolver,
+  un 404 ajeno a la API tomado por «sin previsión», `from energy_forecast import services` sin detectar, `API_URL`
+  vacío, *datetimes* sin zona leídos como UTC, y CRLF en `requirements*.txt` del 3.0. Pospuesto a la fase 5: *timeout*
+  de 10 s frente al arranque en frío de Render.
+- Error del agente: un salto de línea escapado que el *heredoc* convertía en real, al editar tests (fallaban al
+  importar, no en silencio); se corrigió con `Edit`.
+- Verificación: 695 passed; cliente contra uvicorn con `data/energy.db` (el `request_id` del 422 aparece en el log).
+
+### 3.2 — Vista de producto del dashboard
+- Hecho: `app.py` con navegación y `app_pages/product.py` (tarjetas de pico/valle/energía frente a la semana
+  anterior, dos gráficas ECharts, explicación con *badge* del proveedor, botones `POST /forecast` y `/explain`,
+  explorador de `/history`); lógica pura en `shaping.py` / `charts.py`; tests unitarios y `AppTest` contra la app real.
+- Decisiones del usuario: las dos gráficas, interfaz en inglés y horas siempre en Europe/Madrid.
+- Skills: `developing-with-streamlit` (leída del repo: la sesión no la cargaba) y `dataviz`; los colores por defecto
+  de Streamlit fallaban su validador (azul claro con contraste 1,79:1), se usa el par azul/naranja validado.
+- Review (7): 6 corregidos: aviso «sin previsión» junto a un error de la API, etiquetas repetidas al atrasar la hora,
+  «semana anterior» en UTC en vez de hora de Madrid, `API_URL` mal formado como traza, rango del histórico atado a la
+  última previsión, mensaje con rango vacío. Rechazado tras comprobarlo con `AppTest`: el `date_input` con `key`
+  conserva la selección cuando cambia su valor por defecto.
+- Verificación: 727 passed; dashboard contra uvicorn con `data/energy.db` (agent API y captura en Edge *headless*).
+
+### 3.3 — Vista de operación del dashboard
+- Hecho: página *Operations* con `/health` (cinco comprobaciones con icono y texto), error en vivo y deriva
+  (`/metrics`, MAE por hora frente al de test), ejecuciones del pipeline, ficha del modelo y llamadas fallidas de la
+  sesión con su `request_id`; lógica pura en `ops.py`.
+- Decisiones del usuario: `/forecast/latest` sigue siendo la última previsión guardada, no la de origen más reciente
+  (el agente proponía cambiarlo al ver una previsión del 8 oct tras un *backfill*).
+- Review (8): todos corregidos: un 503 ajeno a la API tomado por «sin modelo», aviso de reentrenar tras un fallo de
+  red, motivo de «sin veredicto» de deriva, umbrales copiados en vez de importados de `domain.monitoring`, ratio de
+  la ventana junto al veredicto del modelo actual sin aclararlo, `/model` repetido en cada recarga sin modelo,
+  `best_model` ausente en las métricas, código HTTP como `502.0`.
+- Verificación: 752 passed; con `AI_MOCK_MODE=down`, 502 en *Regenerate explanation* → *Operations* muestra
+  `AI provider` en `Degraded` y el mismo `request_id` que el log de la API.
+
+### 3.4 — Prueba de que el dashboard usa el backend real
+- Hecho: campo `client=` en la línea de acceso de la API (primer token del `User-Agent`, solo caracteres seguros, si
+  no `-`); sección en el README con el log real al abrir las dos vistas (`client=energy-forecast-dashboard/0.1.0`).
+- Decisiones del usuario: registrar solo el primer token del `User-Agent` (no la cabecera entera ni nada); cambia la
+  regla «nunca se registran cabeceras» de ARCHITECTURE §4.2, así que el agente lo preguntó antes de tocarla.
+- Review (6): 4 corregidos: `API_URL` con puerto inválido aún daba una traza, un token con forma de secreto se
+  habría registrado (ahora solo `producto/versión`), error silenciado al leer el último día con datos, comando de
+  uvicorn sin `--no-access-log` en `AGENTS.md`. Rechazado: «una semana antes» en hora de Madrid (dashboard) frente a
+  168 h (resumen de la IA) difiere solo en las semanas de cambio de hora; unificarlo tocaría el contrato del borde IA.
+  El usuario decidió separar «sin previsión» de una ruta inexistente: nuevo código 404 `forecast_not_found` (contrato
+  en ARCHITECTURE §4), que es lo único que el dashboard trata como «aún no hay previsión».
+  Su review (4): 3 corregidos (el código en un solo sitio, test del mapeo, filas en la tabla de errores de
+  ARCHITECTURE §4, que además estaba partida por un párrafo); rechazado: API antigua con dashboard nuevo, se despliegan
+  juntos.
+- Verificación: 760 passed (766 tras `forecast_not_found`); tests de la línea (incluidos intentos de falsificar
+  campos) y del dashboard contra la app real.
+- CI en rojo tras abrir el PR: `httpx2` 2.18 (el `TestClient` de Starlette) rechaza objetos `httpx.Timeout`; en
+  local había 2.16. El agente lo reprodujo con las versiones de CI y pasó los *timeouts* a número/tupla.

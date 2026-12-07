@@ -59,7 +59,7 @@ DOMAIN_ERRORS: dict[type[Exception], _DomainErrorMapping] = {
     ValidationError: _DomainErrorMapping(422, "validation_error", None),
     OriginOutOfRangeError: _DomainErrorMapping(422, "origin_out_of_range", None),
     InsufficientHistoryError: _DomainErrorMapping(422, "insufficient_history", None),
-    ForecastNotFoundError: _DomainErrorMapping(404, "not_found", None),
+    ForecastNotFoundError: _DomainErrorMapping(404, "forecast_not_found", None),
     SummaryNotStoredError: _DomainErrorMapping(409, "summary_not_stored", None),
     ModelNotFoundError: _DomainErrorMapping(503, "model_unavailable", "No trained model is available"),
     ExternalServiceError: _DomainErrorMapping(502, "upstream_error", "An external service failed"),

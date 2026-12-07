@@ -113,7 +113,7 @@ def test_explain_without_a_stored_forecast_is_404(client):
     response = client.post("/explain", json={})
 
     assert response.status_code == 404
-    assert response.json()["error"]["code"] == "not_found"
+    assert response.json()["error"]["code"] == "forecast_not_found"
 
 
 @pytest.mark.parametrize(

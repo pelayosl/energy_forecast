@@ -3,8 +3,8 @@
 from fastapi import APIRouter
 
 from energy_forecast.api.dependencies import ForecastServiceDep, QueryServiceDep
-from energy_forecast.api.errors import AppError
 from energy_forecast.api.schemas import ErrorResponse, ForecastRequest
+from energy_forecast.domain.errors import ForecastNotFoundError
 from energy_forecast.domain.models import Forecast
 
 router = APIRouter(prefix="/forecast", tags=["forecast"])
@@ -43,5 +43,5 @@ def latest_forecast(service: QueryServiceDep) -> Forecast:
     """
     forecast = service.latest_forecast()
     if forecast is None:
-        raise AppError(404, "not_found", "No forecast has been stored yet: run POST /forecast or the pipeline")
+        raise ForecastNotFoundError("No forecast has been stored yet: run POST /forecast or the pipeline")
     return forecast
