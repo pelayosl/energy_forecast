@@ -58,3 +58,25 @@ def history_chart(frame: pd.DataFrame) -> dict[str, Any]:
     option["dataZoom"] = [{"type": "inside"}, {"type": "slider", "height": 20, "bottom": 8}]
     option["grid"]["bottom"] = 40
     return option
+
+
+REFERENCE_GRAY = "#8a8a8a"  # neutral, readable on the light and the dark surface
+
+
+def mae_by_hour_chart(frame: pd.DataFrame) -> dict[str, Any]:
+    """Live MAE per local hour as bars, the model's test MAE per hour as a dashed grey reference line."""
+    live, test = (column for column in frame.columns if column != "Hour")
+    return {
+        "dataset": {"source": frame},
+        "legend": {"top": 0},
+        "tooltip": {"trigger": "axis", "valueFormatter": MW_FORMAT},
+        "grid": {"left": 8, "right": 16, "top": 40, "bottom": 8, "containLabel": True},
+        "xAxis": {"type": "category"},
+        "yAxis": {"type": "value", "axisLabel": {"formatter": "%,d"}, "name": "MW"},
+        "series": [
+            {"type": "bar", "name": live, "encode": {"x": "Hour", "y": live}},
+            {"type": "line", "name": test, "encode": {"x": "Hour", "y": test}, "showSymbol": False,
+             "lineStyle": {"type": "dashed", "width": 2, "color": REFERENCE_GRAY},
+             "itemStyle": {"color": REFERENCE_GRAY}},
+        ],
+    }

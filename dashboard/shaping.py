@@ -66,7 +66,8 @@ def history_mae(history: History) -> float | None:
     return sum(errors) / len(errors) if errors else None
 
 
-def _labelled(rows: dict[datetime, list[float | None]], columns: list[str], fmt: str = "%a %d %b %H:%M") -> pd.DataFrame:
+def _labelled(rows: dict[datetime, list[float | None]], columns: list[str],
+              fmt: str = "%a %d %b %H:%M") -> pd.DataFrame:
     frame = pd.DataFrame.from_dict(rows, orient="index", columns=columns, dtype=float).sort_index()
     labels = pd.Series([hour_label(moment, fmt) for moment in frame.index])
     # The hour repeated when the clocks go back gets its zone (CEST / CET): a category axis merges equal labels

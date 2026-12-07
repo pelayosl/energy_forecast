@@ -2,7 +2,8 @@
 
 import pandas as pd
 
-from dashboard.charts import context_chart, history_chart, week_ago_chart
+from dashboard.charts import context_chart, history_chart, mae_by_hour_chart, week_ago_chart
+from dashboard.ops import LIVE_MAE, TEST_MAE
 from dashboard.shaping import HOUR, PREDICTED, REAL, WEEK_AGO
 
 
@@ -45,3 +46,15 @@ def test_lines_are_thin_and_gaps_stay_gaps():
         assert series["type"] == "line"
         assert series["lineStyle"]["width"] == 2
         assert series["connectNulls"] is False  # a missing hour is not interpolated
+
+
+def test_mae_by_hour_chart_bars_live_and_dashes_the_test_reference():
+    frame = pd.DataFrame({"Hour": ["00:00", "01:00"], LIVE_MAE: [1.0, None], TEST_MAE: [2.0, 2.0]})
+
+    option = mae_by_hour_chart(frame)
+
+    live, test = option["series"]
+    assert (live["type"], live["name"]) == ("bar", LIVE_MAE)
+    assert (test["type"], test["name"]) == ("line", TEST_MAE)
+    assert test["lineStyle"]["type"] == "dashed"  # a reference, not a third entity colour
+    assert option["dataset"]["source"] is frame
