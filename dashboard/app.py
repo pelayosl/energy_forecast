@@ -17,6 +17,10 @@ page = st.navigation(
             "app_pages/product.py", title="Forecast", icon=":material/show_chart:", default=True,
             help="Next 24 hours of Spain's electricity demand, the AI explanation and the past demand.",
         ),
+        st.Page(
+            "app_pages/operations.py", title="Operations", icon=":material/monitor_heart:",
+            help="Service health, live forecast error and drift, pipeline runs, the model card and failed calls.",
+        ),
     ],
     position="top",
 )

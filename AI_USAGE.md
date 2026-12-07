@@ -166,3 +166,16 @@
   última previsión, mensaje con rango vacío. Rechazado tras comprobarlo con `AppTest`: el `date_input` con `key`
   conserva la selección cuando cambia su valor por defecto.
 - Verificación: 727 passed; dashboard contra uvicorn con `data/energy.db` (agent API y captura en Edge *headless*).
+
+### 3.3 — Vista de operación del dashboard
+- Hecho: página *Operations* con `/health` (cinco comprobaciones con icono y texto), error en vivo y deriva
+  (`/metrics`, MAE por hora frente al de test), ejecuciones del pipeline, ficha del modelo y llamadas fallidas de la
+  sesión con su `request_id`; lógica pura en `ops.py`.
+- Decisiones del usuario: `/forecast/latest` sigue siendo la última previsión guardada, no la de origen más reciente
+  (el agente proponía cambiarlo al ver una previsión del 8 oct tras un *backfill*).
+- Review (8): todos corregidos: un 503 ajeno a la API tomado por «sin modelo», aviso de reentrenar tras un fallo de
+  red, motivo de «sin veredicto» de deriva, umbrales copiados en vez de importados de `domain.monitoring`, ratio de
+  la ventana junto al veredicto del modelo actual sin aclararlo, `/model` repetido en cada recarga sin modelo,
+  `best_model` ausente en las métricas, código HTTP como `502.0`.
+- Verificación: 752 passed; con `AI_MOCK_MODE=down`, 502 en *Regenerate explanation* → *Operations* muestra
+  `AI provider` en `Degraded` y el mismo `request_id` que el log de la API.

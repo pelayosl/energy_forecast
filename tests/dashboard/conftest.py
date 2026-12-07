@@ -14,7 +14,7 @@ from energy_forecast.api.dependencies import (
 )
 from energy_forecast.config import Settings
 from energy_forecast.domain.validator import validate_observations
-from energy_forecast.infrastructure.ai_status import AIStatusRecorder
+from energy_forecast.infrastructure.ai_status import AIStatusRecorder, RecordingAIClient
 from energy_forecast.infrastructure.model_store import StoredModel
 from energy_forecast.services.forecast import ForecastService
 from energy_forecast.services.health import HealthService
@@ -34,8 +34,9 @@ from tests.fakes import (
 def build_app(observations, store, weather, ai_client=None):
     """The real app with every service built over the same in-memory repositories."""
     predictions, runs, ai_status = InMemoryPredictionRepository(), InMemoryPipelineRunRepository(), AIStatusRecorder()
-    forecast = ForecastService(observations, weather, store, predictions, runs,
-                               ai_client=ai_client or FakeAIClient("Explained."))
+    # Wrapped as in `bootstrap`, so `/health` sees the outcome of each AI call
+    ai_client = RecordingAIClient(ai_client or FakeAIClient("Explained."), ai_status)
+    forecast = ForecastService(observations, weather, store, predictions, runs, ai_client=ai_client)
     monitoring = MonitoringService(observations, predictions, store, runs)
     app = create_app(Settings(_env_file=None))
     app.dependency_overrides[get_forecast_service] = lambda: forecast

@@ -8,7 +8,9 @@ from pathlib import Path
 
 DASHBOARD = Path(__file__).resolve().parents[2] / "dashboard"
 # Pure Pydantic contracts and the package version: the only parts of `energy_forecast` the dashboard may import
-ALLOWED = {"energy_forecast.__version__", "energy_forecast.domain.models", "energy_forecast.api.schemas"}
+# `domain.monitoring` is pure too: the dashboard reads the drift rule constants from it
+ALLOWED = {"energy_forecast.__version__", "energy_forecast.domain.models", "energy_forecast.api.schemas",
+           "energy_forecast.domain.monitoring"}
 FORBIDDEN_AT_RUNTIME = ("energy_forecast.infrastructure", "energy_forecast.services", "energy_forecast.bootstrap",
                         "sqlalchemy", "sqlite3")
 

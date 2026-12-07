@@ -8,9 +8,11 @@ from datetime import datetime, timezone
 import streamlit as st
 
 from dashboard.api_client import ApiClient, ApiClientError, ApiError
-from energy_forecast.domain.models import Forecast, History
+from energy_forecast.api.schemas import HealthResponse
+from energy_forecast.domain.models import Forecast, History, LiveMetrics, PipelineStatus, RunKind, TrainingResult
 
 READ_TTL = "60s"  # reads are cheap for the API; this only avoids refetching on every widget change
+HEALTH_TTL = "10s"  # the operations view should notice a failure quickly
 MAX_RECORDED_ERRORS = 20
 ERRORS_KEY = "api_errors"  # newest first; the operations view (3.3) lists them
 
@@ -28,6 +30,33 @@ def latest_forecast() -> Forecast | None:
 @st.cache_data(ttl=READ_TTL, show_spinner=False)
 def history(start: datetime | None = None, end: datetime | None = None) -> History:
     return get_client().history(start, end)
+
+
+@st.cache_data(ttl=HEALTH_TTL, show_spinner=False)
+def health() -> HealthResponse:
+    return get_client().health()
+
+
+@st.cache_data(ttl=READ_TTL, show_spinner=False)
+def metrics(days: int) -> LiveMetrics:
+    return get_client().metrics(days)
+
+
+@st.cache_data(ttl=READ_TTL, show_spinner=False)
+def model() -> TrainingResult | None:
+    """`None` if the API has no trained model (its own 503 `model_unavailable`); cached like a result, so a
+    missing model is not asked for again on every rerun. Any other failure is raised."""
+    try:
+        return get_client().model()
+    except ApiError as error:
+        if error.status_code == 503 and error.code == "model_unavailable":
+            return None
+        raise
+
+
+@st.cache_data(ttl=HEALTH_TTL, show_spinner=False)
+def pipeline_status(kind: RunKind | None = None, limit: int = 20) -> PipelineStatus:
+    return get_client().pipeline_status(kind, limit)
 
 
 def refresh() -> None:
