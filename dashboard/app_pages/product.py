@@ -130,8 +130,9 @@ elif forecast is not None:
 st.subheader("Demand history", anchor=False)
 try:  # the API's default window ends at the last hour with known demand, even if no forecast ran since
     newest = state.history().end
-except ApiClientError:
-    newest = datetime.now(timezone.utc)  # the explorer's own request below shows the error
+except ApiClientError as error:
+    newest = datetime.now(timezone.utc)
+    st.caption(f"Could not read the newest day with data (request id `{error.request_id}`): the range ends today.")
 last_day = newest.astimezone(LOCAL_TIMEZONE).date()
 days = st.date_input("Days (Madrid time, up to 31)", value=(last_day - timedelta(days=6), last_day),
                      max_value=last_day + timedelta(days=1), key="history_days")

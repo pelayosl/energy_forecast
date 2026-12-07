@@ -179,3 +179,16 @@
   `best_model` ausente en las métricas, código HTTP como `502.0`.
 - Verificación: 752 passed; con `AI_MOCK_MODE=down`, 502 en *Regenerate explanation* → *Operations* muestra
   `AI provider` en `Degraded` y el mismo `request_id` que el log de la API.
+
+### 3.4 — Prueba de que el dashboard usa el backend real
+- Hecho: campo `client=` en la línea de acceso de la API (primer token del `User-Agent`, solo caracteres seguros, si
+  no `-`); sección en el README con el log real al abrir las dos vistas (`client=energy-forecast-dashboard/0.1.0`).
+- Decisiones del usuario: registrar solo el primer token del `User-Agent` (no la cabecera entera ni nada); cambia la
+  regla «nunca se registran cabeceras» de ARCHITECTURE §4.2, así que el agente lo preguntó antes de tocarla.
+- Review (6): 4 corregidos: `API_URL` con puerto inválido aún daba una traza, un token con forma de secreto se
+  habría registrado (ahora solo `producto/versión`), error silenciado al leer el último día con datos, comando de
+  uvicorn sin `--no-access-log` en `AGENTS.md`. Rechazado: «una semana antes» en hora de Madrid (dashboard) frente a
+  168 h (resumen de la IA) difiere solo en las semanas de cambio de hora; unificarlo tocaría el contrato del borde IA.
+  Pendiente de decisión del usuario: la API usa `not_found` tanto para «sin previsión» como para una ruta inexistente.
+- Verificación: 760 passed; tests de la línea (incluidos intentos de falsificar campos) y del dashboard contra la app
+  real.

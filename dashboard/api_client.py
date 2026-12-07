@@ -64,7 +64,12 @@ class ApiClient:
         url = (os.environ.get("API_URL") or DEFAULT_API_URL).rstrip("/")  # set but empty = the default
         if not url.startswith(("http://", "https://")):
             raise ValueError(f"API_URL must start with http:// or https://, got {url!r}")
-        return cls(httpx.Client(base_url=url, transport=transport))
+        try:
+            client = httpx.Client(base_url=url, transport=transport)
+            client.build_request("GET", "/")  # an invalid port or host only fails when a URL is built
+        except httpx.InvalidURL as exc:
+            raise ValueError(f"API_URL is not a valid URL ({exc}): {url!r}") from exc
+        return cls(client)
 
     @property
     def base_url(self) -> str:

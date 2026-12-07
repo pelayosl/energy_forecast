@@ -228,6 +228,37 @@ en la tabla `pipeline_runs` (tipo, estado, filas y error).
 delante). Para predecir "mañana" basta con actualizar los datos (`build_dataset --update` en `dsia-dataset` +
 `ingest`); no hace falta reentrenar.
 
+### API y dashboard
+
+```bash
+python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log   # API en http://localhost:8000 (/docs)
+python -m streamlit run dashboard/app.py                                        # dashboard en http://localhost:8501
+```
+
+El dashboard solo habla HTTP con la API de `API_URL` (por defecto `http://localhost:8000`); ver
+[`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (previsión de 24 h, picos, comparación con
+la semana anterior, explicación IA e histórico) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del
+pipeline, ficha del modelo y llamadas fallidas con su `request_id`).
+
+**Prueba de que el dashboard usa el backend real.** Cada llamada del dashboard lleva su propio `X-Request-ID` y el
+`User-Agent` `energy-forecast-dashboard/<versión>`, y la API escribe una línea por petición con el primer token de ese
+`User-Agent` en `client=`. Este es el log de la API al abrir las dos vistas (2026-12-07, contra `data/energy.db`; la
+primera línea es un `curl` de comprobación):
+
+```text
+event=request method=GET path=/health status=200 latency_ms=134.4 request_id=028870d5411646d2942fd7b4afb7b09f client=curl/8.7.1
+event=request method=GET path=/forecast/latest status=200 latency_ms=9.7 request_id=1b13c47824b7415094830e6727c5f276 client=energy-forecast-dashboard/0.1.0
+event=request method=GET path=/history status=200 latency_ms=28.3 request_id=cce921796bb74bbfb7d1835080c2f0be client=energy-forecast-dashboard/0.1.0
+event=request method=GET path=/health status=200 latency_ms=24.9 request_id=9c603a6cb9aa4b05ae4fee28777c3aa7 client=energy-forecast-dashboard/0.1.0
+event=request method=GET path=/metrics status=200 latency_ms=82.6 request_id=97b692739ac741b19c3ae3631d49b67d client=energy-forecast-dashboard/0.1.0
+event=request method=GET path=/model status=200 latency_ms=62.3 request_id=cc7b16fce77749e2a622aae5f194dd55 client=energy-forecast-dashboard/0.1.0
+event=request method=GET path=/pipeline/status status=200 latency_ms=9.1 request_id=d9bc34ed653b42c4b47e15d9000e20ad client=energy-forecast-dashboard/0.1.0
+```
+
+Cuando una llamada falla, el dashboard muestra el mismo `request_id` (y la vista *Operations* lo lista), así que se
+puede buscar en este log junto a la causa del error. Un test lo comprueba contra la app real
+(`tests/dashboard/test_api_client.py`). Para la demo de fallo controlado, ver [`dashboard/README.md`](dashboard/README.md).
+
 ### Automatización
 
 **Orquestador.** `python -m energy_forecast.cli.pipeline` ejecuta los pasos en orden y usa sus exit codes como

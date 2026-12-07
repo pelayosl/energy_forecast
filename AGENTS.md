@@ -20,7 +20,7 @@ python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt   # Wi
 python -m pytest -q -m "not integration"     # fast suite, no network, what CI runs
 python -m pytest -q                          # everything, incl. the pipeline integration test on data/*_sample.csv
 python -m energy_forecast.cli.ingest | train | forecast | pipeline     # CLIs (exit codes 0/1/2)
-python -m uvicorn energy_forecast.api.app:create_app --factory          # API on :8000
+python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log   # API on :8000 (own access log)
 python -m streamlit run dashboard/app.py    # dashboard on :8501 (API_URL, default the local API); `-m` puts the root on sys.path
 ```
 

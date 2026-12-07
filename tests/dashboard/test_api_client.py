@@ -154,12 +154,18 @@ def test_each_request_sends_a_new_request_id_and_the_dashboard_user_agent():
     assert seen[0].headers["X-Request-ID"] != seen[1].headers["X-Request-ID"]
 
 
-def test_the_access_log_shows_the_dashboard_request_id(http, caplog):
+def test_the_access_log_shows_the_dashboard_as_the_client_with_its_request_id(http, caplog):
+    """DEVELOPMENT_PLAN 3.4: the API's own log proves the dashboard calls it (successful calls too)."""
     caplog.set_level("INFO", logger="energy_forecast.api")
+    client = ApiClient(http)
+    client.health()
     with pytest.raises(ApiError) as excinfo:
-        ApiClient(http).explain()
+        client.explain()
 
-    assert f"request_id={excinfo.value.request_id}" in caplog.text
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("event=request ")]
+    assert len(lines) == 2
+    assert all(line.endswith(f" client={USER_AGENT}") for line in lines)
+    assert f"request_id={excinfo.value.request_id} " in lines[1]
 
 
 # --- What the app cannot produce ---------------------------------------------------------------------------------
@@ -280,8 +286,9 @@ def test_from_env_with_an_empty_api_url_uses_the_default(monkeypatch):
     assert ApiClient.from_env().base_url == DEFAULT_API_URL
 
 
-def test_from_env_rejects_a_url_without_scheme(monkeypatch):
-    monkeypatch.setenv("API_URL", "localhost:8000")
+@pytest.mark.parametrize("url", ["localhost:8000", "http://localhost:80a0"])
+def test_from_env_rejects_a_malformed_url(monkeypatch, url):
+    monkeypatch.setenv("API_URL", url)
 
     with pytest.raises(ValueError, match="API_URL"):
         ApiClient.from_env()
