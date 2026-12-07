@@ -284,9 +284,13 @@ porque también lo lanzan errores internos; la API valida antes su entrada para 
 **`request_id` y log de acceso** ([`api/middleware.py`](energy_forecast/api/middleware.py)). Cada petición tiene un
 `request_id`: se reutiliza el `X-Request-ID` entrante si es seguro (1–64 caracteres `[A-Za-z0-9._-]`) y si no se genera
 uno. Va en la cabecera `X-Request-ID` de todas las respuestas, en el cuerpo de error y en una línea de log por petición,
-`event=request method=… path=… status=… latency_ms=… request_id=…`, escrita en stdout (`status=-` si no llegó a
+`event=request method=… path=… status=… latency_ms=… request_id=… client=…`, escrita en stdout (`status=-` si no llegó a
 enviarse respuesta, p. ej. el cliente cortó). La ruta se registra re-codificada (`%0A`, espacios e `=` escapados) para
-que no se puedan falsificar líneas ni campos. Nunca se registran cabeceras (`Authorization`), *query strings* ni
+que no se puedan falsificar líneas ni campos. `client` es solo el primer token del `User-Agent` (p. ej.
+`energy-forecast-dashboard/0.1.0`, `curl/8.7.1`, `Mozilla/5.0`) si tiene forma `producto/versión` con caracteres
+`[A-Za-z0-9._-]`, y si no `-` (tampoco se escribe un secreto pegado en esa cabecera): así el log prueba que el
+dashboard usa la API (decidido por el usuario, paso 3.4).
+Nunca se registran cabeceras completas (`Authorization`), *query strings* ni
 cuerpos. El access log propio de uvicorn sí incluye la *query string*, así que se desactiva al arrancar
 (`--no-access-log`). Como red de seguridad, `setup_logging` (CLIs y API) usa un formateador que oculta valores con
 forma de clave en cada línea y traza: `nvapi-…`, `Bearer …` y `api_key=` / `token=` / `secret=` / `password=`.

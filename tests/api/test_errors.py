@@ -298,3 +298,23 @@ def test_logs_never_contain_headers_or_query_strings(client, caplog):
     app_messages = [r.getMessage() for r in caplog.records if r.name.startswith("energy_forecast")]
     assert _access_log_lines(caplog)
     assert not any(SECRET in message for message in app_messages)
+
+
+@pytest.mark.parametrize("user_agent, logged", [
+    ("energy-forecast-dashboard/0.1.0", "energy-forecast-dashboard/0.1.0"),
+    ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0", "Mozilla/5.0"),  # only the first token
+    ("x=y status=200", "-"),  # `=` could forge a field: not logged
+    ("sk-live-4f9a8b7c6d5e", "-"),  # not a product/version: could be a secret pasted in the wrong header
+    ("testclient", "-"),
+    ("a" * 65, "-"),  # too long to be a client name
+    ("", "-"),
+])
+def test_access_log_names_the_client_from_the_user_agent(client, caplog, user_agent, logged):
+    """Evidence of who called (e.g. the dashboard), without logging a header as a whole (ARCHITECTURE §4.2)."""
+    caplog.set_level(logging.INFO, logger="energy_forecast")
+
+    client.get("/test/ok", headers={"User-Agent": user_agent})
+
+    [line] = _access_log_lines(caplog)
+    assert line.endswith(f" client={logged}")
+    assert line.count("=") == 7  # event method path status latency_ms request_id client
