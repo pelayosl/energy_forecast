@@ -92,9 +92,15 @@ def test_absolute_paths_are_kept(tmp_path):
     assert settings.reports_dir == tmp_path
 
 
-def test_dataset_url_is_not_treated_as_a_path():
-    url = "https://example.org/energy_weather_es_hourly.csv"
-
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.org/energy_weather_es_hourly.csv",
+        "http://example.org/energy_weather_es_hourly.csv",
+        "file:///tmp/energy_weather_es_hourly.csv",  # also accepted by `CsvDatasetSource`
+    ],
+)
+def test_dataset_url_is_not_treated_as_a_path(url):
     settings = Settings(_env_file=None, dataset_path=url)
 
     assert settings.dataset_path == url

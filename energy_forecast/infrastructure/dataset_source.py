@@ -4,8 +4,9 @@ from pathlib import Path
 from typing import Protocol
 
 import pandas as pd
-from energy_forecast.domain.errors import DataLoadError
 
+from energy_forecast.config import DATASET_URL_PREFIXES
+from energy_forecast.domain.errors import DataLoadError
 
 
 class DatasetSource(Protocol):
@@ -17,7 +18,7 @@ class DatasetSource(Protocol):
 class CsvDatasetSource:
     """Read `energy_weather_es_hourly.csv` from a local path or a URL."""
 
-    URL_PREFIXES = ("http://", "https://", "file://")
+    URL_PREFIXES = DATASET_URL_PREFIXES
 
     def __init__(self, location: str | Path) -> None:
         self._location = str(location)

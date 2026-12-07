@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from energy_forecast import bootstrap
+from energy_forecast import bootstrap, config
 from energy_forecast.cli import EXIT_FAILURE, EXIT_INPUT_ERROR, EXIT_OK
 from energy_forecast.cli import forecast, ingest, train
 from energy_forecast.config import load_settings
@@ -51,6 +51,20 @@ def test_ingest_input_argument_overrides_dataset_path(cli_env, hourly_observatio
     hourly_observations.head(50).to_csv(other, index=False)
 
     assert ingest.main(["--input", str(other)]) == EXIT_OK
+
+    assert len(stored_observations()) == 50
+
+
+def test_ingest_relative_input_is_resolved_like_dataset_path(cli_env, hourly_observations, monkeypatch):
+    """A relative `--input` is read from the project root (as `DATASET_PATH` is), not from the current folder."""
+    project_dir, elsewhere = cli_env / "project", cli_env / "elsewhere"
+    (project_dir / "data").mkdir(parents=True)
+    elsewhere.mkdir()
+    hourly_observations.head(50).to_csv(project_dir / "data" / "other.csv", index=False)
+    monkeypatch.setattr(config, "PROJECT_DIR", project_dir)
+    monkeypatch.chdir(elsewhere)
+
+    assert ingest.main(["--input", "data/other.csv"]) == EXIT_OK
 
     assert len(stored_observations()) == 50
 
