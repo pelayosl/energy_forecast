@@ -198,3 +198,17 @@
   campos) y del dashboard contra la app real.
 - CI en rojo tras abrir el PR: `httpx2` 2.18 (el `TestClient` de Starlette) rechaza objetos `httpx.Timeout`; en
   local había 2.16. El agente lo reprodujo con las versiones de CI y pasó los *timeouts* a número/tupla.
+
+### 4.1 — Bootstrap de datos y modelo desde un clon limpio
+- Hecho: CLI `bootstrap_data` (`ingest` → `train` solo si no hay modelo, `--retrain`, `--input` ruta o URL); lo usan
+  README, job de integración de CI y, en la fase 5, el build. Corregido: `DATASET_PATH=file://…` se trataba como ruta.
+- Decisiones del usuario: CLI nueva y **sin forecast** (el build no depende de Open-Meteo); despliegue solo con
+  Render nativo, Docker (5.5) queda como alternativa si Render falla.
+- Review (7): 3 corregidos (`--input` relativo se resolvía desde la carpeta actual y no desde la raíz, como
+  `DATASET_PATH`; aviso al conservar un modelo existente; exit 2 por configuración en el README). Rechazados: build sin
+  `NVIDIA_API_KEY` (Render la pasa también al build), `file:/` con una barra, test separado de `ingest`+`train` (ya
+  está en `tests/cli`). Pospuesto a 4.2: lógica de pasos duplicada con `pipeline`.
+- Error del agente: el test del aviso usaba `caplog`, que no ve nada porque `setup_logging` cambia los *handlers*;
+  ahora lee `--log-file`, como el resto de tests de CLI.
+- Verificación: 782 passed; prueba real con el dataset completo vía `file://` en una carpeta temporal (ingest + train
+  en 11 s, segunda ejecución solo ingest, URL inexistente → exit 2).

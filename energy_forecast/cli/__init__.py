@@ -1,4 +1,4 @@
-"""Pipeline CLIs (Project II interface): `ingest`, `train` and `forecast`."""
+"""Pipeline CLIs: `ingest`, `train`, `forecast`, plus `pipeline` and `bootstrap_data`, which chain them."""
 
 import sys
 

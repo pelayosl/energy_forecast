@@ -52,5 +52,5 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
       # Only the integration tests that run offline: the real Open-Meteo / NVIDIA calls stay local.
-      - name: ingest → train → forecast on data/energy_weather_es_hourly_sample.csv
+      - name: bootstrap_data (ingest → train) → forecast on data/energy_weather_es_hourly_sample.csv
         run: python -m pytest -q -m integration tests/test_integration.py tests/domain/test_validator.py

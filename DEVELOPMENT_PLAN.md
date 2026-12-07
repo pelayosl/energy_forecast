@@ -212,7 +212,7 @@ Each row: files → tests → done criteria. Mark the row ✅ in this file when 
 
 | # | What | Done when |
 |---|---|---|
-| 4.1 | `scripts/bootstrap_data.py` (or CLI `bootstrap`): `ingest` from `DATASET_PATH` (path **or URL**) → `train` if no model; exit codes as contract. Used by README, CI integration job and the deploy build | One command builds a working state from a clean clone |
+| 4.1 ✅ | `scripts/bootstrap_data.py` (or CLI `bootstrap`): `ingest` from `DATASET_PATH` (path **or URL**) → `train` if no model; exit codes as contract. Used by README, CI integration job and the deploy build. **Decided by the user (2026-12-07):** CLI `energy_forecast.cli.bootstrap_data`, **no forecast** (the build must not depend on Open-Meteo); deploy on Render's native Python runtime, Docker (5.5) only as a fallback. Open for D2: dsia-dataset publishes no CSV URL yet | One command builds a working state from a clean clone |
 | 4.2 | Extract pipeline orchestration from `cli/pipeline.py` into a `PipelineService` so CLI and API share it (no logic in the interface) | Existing `test_pipeline.py` still green; new service tests |
 | 4.3 | Scheduled run (D3): `POST /pipeline/run` (token, one run at a time, background task) + `.github/workflows/daily-pipeline.yml` (`schedule` + `workflow_dispatch`) calling it; README explains cron (local) vs Actions (deployed) | A scheduled run appears in `/pipeline/status` |
 | 4.4 | Quarantine: persist rejected rows with `rejection_reason` and `run_id` in a `rejected_observations` table; count in `/pipeline/status`; reprocessing = re-ingest is idempotent (document it) | Matches the Bronze → validation → quarantine flow of the mandatory diagram |

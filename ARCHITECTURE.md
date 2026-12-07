@@ -352,7 +352,7 @@ energy_forecast/       # raíz del repositorio
     domain/            # schema, models, errors, validator, features, modeling, evaluation, predictor, summary
     services/          # ingestion, training, forecast, queries (lecturas de la API), monitoring (P. III)
     infrastructure/    # dataset_source, db, repositories, weather_client, ai_client, model_store
-    cli/               # ingest, train, forecast, pipeline
+    cli/               # ingest, train, forecast, pipeline, bootstrap_data
     api/               # FastAPI: app, errors, middleware, dependencies, schemas, routers (P. III)
     bootstrap.py       # composición a partir de Settings
     config.py          # lectura de .env

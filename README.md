@@ -67,7 +67,7 @@ DATASET_PATH=../dsia-dataset/data/output/energy_weather_es_hourly.csv
 
 Así, cada `--update` de `dsia-dataset` se refleja en la siguiente ejecución de `ingest`, sin copiar ficheros.
 Alternativas: copiar el CSV a `data/` (la ruta por defecto, ignorada por git) o poner en `DATASET_PATH`
-una URL `http(s)://` al CSV.
+una URL `http(s)://` o `file://` al CSV.
 
 Hace falta el dataset **completo**: la partición temporal entrena con 2019-2024, valida con 2025 y evalúa con 2026.
 La muestra de un año del Proyecto I no cubre esos periodos.
@@ -209,13 +209,21 @@ cp .env.example .env   # y ajusta DATASET_PATH (ver "Cómo obtener el CSV")
 Desde la raíz del repositorio, en este orden (no hace falta ninguna clave: por defecto `AI_PROVIDER=mock`):
 
 ```bash
+python -m energy_forecast.cli.bootstrap_data   # ingest + train si no hay modelo: estado listo desde un clon limpio
+python -m energy_forecast.cli.forecast         # últimas 336 h + meteo prevista → 24 predicciones + explicación
+```
+
+`bootstrap_data` es el mismo comando que usan el job de integración de CI y el build del despliegue. Equivale a los
+dos pasos por separado:
+
+```bash
 python -m energy_forecast.cli.ingest     # CSV → validación → tabla observations (idempotente)
 python -m energy_forecast.cli.train      # BD → 3 modelos → models/model.joblib + reports/metrics.json
-python -m energy_forecast.cli.forecast   # últimas 336 h + meteo prevista → 24 predicciones + explicación
 ```
 
 | CLI | Opciones | Exit codes |
 |---|---|---|
+| `bootstrap_data` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`), `--retrain` (entrena aunque ya haya modelo). No predice: el build no depende de Open-Meteo | `0` ok · `2` configuración inválida · si no, el código del primer paso que falle |
 | `ingest` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`) | `0` ok · `2` fichero inexistente o schema inválido · `1` error inesperado |
 | `train` | `--tune` (búsqueda de hiperparámetros, más lenta) | `0` ok · `2` sin datos suficientes para train/validación/test · `1` error inesperado |
 | `forecast` | `--origin 2026-10-11T19:00:00+00:00` (por defecto, la última hora con demanda), `--no-explain` | `0` ok · `2` sin modelo, sin historia suficiente u origen inválido · `1` Open-Meteo caído o error inesperado |
