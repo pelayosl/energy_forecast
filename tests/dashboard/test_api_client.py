@@ -20,33 +20,12 @@ from dashboard.api_client import (
     ApiError,
     ApiUnavailableError,
 )
-from energy_forecast.api.app import create_app
-from energy_forecast.api.dependencies import (
-    get_forecast_service,
-    get_health_service,
-    get_monitoring_service,
-    get_query_service,
-)
 from energy_forecast.api.schemas import ExplainResponse, HealthResponse
-from energy_forecast.config import Settings
 from energy_forecast.domain.models import Forecast, History, LiveMetrics, PipelineStatus, TrainingResult
-from energy_forecast.domain.validator import validate_observations
-from energy_forecast.infrastructure.ai_status import AIStatusRecorder
-from energy_forecast.infrastructure.model_store import StoredModel
-from energy_forecast.services.forecast import ForecastService
-from energy_forecast.services.health import HealthService
-from energy_forecast.services.monitoring import MonitoringService
-from energy_forecast.services.queries import ForecastQueryService
 from tests.api.test_queries_api import TRAINING_RESULT
 from tests.conftest import FORECAST_ORIGIN
-from tests.fakes import (
-    FakeAIClient,
-    FakeModelStore,
-    FakeWeatherForecastClient,
-    InMemoryObservationRepository,
-    InMemoryPipelineRunRepository,
-    InMemoryPredictionRepository,
-)
+from tests.dashboard.conftest import build_app, mock_client
+from tests.fakes import FakeModelStore
 
 pytestmark = [
     pytest.mark.usefixtures("restore_root_logger"),
@@ -55,53 +34,6 @@ pytestmark = [
 ]
 
 LAST_OBSERVATION = FORECAST_ORIGIN.to_pydatetime()
-
-
-def _app(observations, store, weather):
-    """The real app with every service built over the same in-memory repositories."""
-    predictions, runs, ai_status = InMemoryPredictionRepository(), InMemoryPipelineRunRepository(), AIStatusRecorder()
-    forecast = ForecastService(observations, weather, store, predictions, runs, ai_client=FakeAIClient("Explained."))
-    monitoring = MonitoringService(observations, predictions, store, runs)
-    app = create_app(Settings(_env_file=None))
-    app.dependency_overrides[get_forecast_service] = lambda: forecast
-    app.dependency_overrides[get_query_service] = lambda: ForecastQueryService(observations, predictions, store)
-    app.dependency_overrides[get_monitoring_service] = lambda: monitoring
-    app.dependency_overrides[get_health_service] = lambda: HealthService(
-        observations, store, runs, ai_status, ai_provider="mock", monitoring=monitoring
-    )
-    return app
-
-
-@pytest.fixture
-def observations(hourly_observations) -> InMemoryObservationRepository:
-    repository = InMemoryObservationRepository()
-    repository.upsert(validate_observations(hourly_observations)[0])
-    return repository
-
-
-@pytest.fixture
-def store(small_trained_model) -> FakeModelStore:
-    metrics = TRAINING_RESULT.model_dump(mode="json")
-    return FakeModelStore(StoredModel(model=small_trained_model, version="hgb-test-v1", metrics=metrics))
-
-
-@pytest.fixture
-def weather(weather_forecast_24h) -> FakeWeatherForecastClient:
-    return FakeWeatherForecastClient(weather_forecast_24h)
-
-
-@pytest.fixture
-def http(observations, store, weather) -> TestClient:
-    return TestClient(_app(observations, store, weather))
-
-
-@pytest.fixture
-def client(http) -> ApiClient:
-    return ApiClient(http)
-
-
-def _mock_client(handler) -> ApiClient:
-    return ApiClient(httpx.Client(transport=httpx.MockTransport(handler), base_url=DEFAULT_API_URL))
 
 
 # --- Every endpoint, against the real app ------------------------------------------------------------------------
@@ -198,7 +130,7 @@ def test_explain_without_a_stored_forecast_is_404(client):
 
 
 def test_model_without_a_trained_model_is_503(observations, weather):
-    client = ApiClient(TestClient(_app(observations, FakeModelStore(), weather)))
+    client = ApiClient(TestClient(build_app(observations, FakeModelStore(), weather)))
 
     with pytest.raises(ApiError) as excinfo:
         client.model()
@@ -214,7 +146,7 @@ def test_each_request_sends_a_new_request_id_and_the_dashboard_user_agent():
         return httpx.Response(404, json={"error": {"code": "not_found", "message": "none",
                                                    "request_id": request.headers["X-Request-ID"]}})
 
-    client = _mock_client(handler)
+    client = mock_client(handler)
     client.latest_forecast()
     client.latest_forecast()
 
@@ -234,7 +166,7 @@ def test_the_access_log_shows_the_dashboard_request_id(http, caplog):
 
 
 def test_an_error_body_that_is_not_the_contract_keeps_status_and_text():
-    client = _mock_client(lambda request: httpx.Response(502, text="Bad Gateway from the proxy"))
+    client = mock_client(lambda request: httpx.Response(502, text="Bad Gateway from the proxy"))
 
     with pytest.raises(ApiError) as excinfo:
         client.health()
@@ -248,7 +180,7 @@ def test_an_error_body_that_is_not_the_contract_keeps_status_and_text():
 
 def test_a_404_that_is_not_the_api_is_an_error_not_an_empty_state():
     """A wrong `API_URL` (another service, a path prefix) must not look like "no forecast yet"."""
-    client = _mock_client(lambda request: httpx.Response(404, text="<html>Not Found</html>"))
+    client = mock_client(lambda request: httpx.Response(404, text="<html>Not Found</html>"))
 
     with pytest.raises(ApiError) as excinfo:
         client.latest_forecast()
@@ -258,7 +190,7 @@ def test_a_404_that_is_not_the_api_is_an_error_not_an_empty_state():
 
 def test_a_redirect_is_an_error_that_names_the_target():
     """e.g. `http://` on Render, which redirects to `https://`: fix `API_URL` instead of parsing the redirect."""
-    client = _mock_client(lambda request: httpx.Response(
+    client = mock_client(lambda request: httpx.Response(
         301, headers={"Location": "https://api.example.com/health"}))
 
     with pytest.raises(ApiError) as excinfo:
@@ -269,7 +201,7 @@ def test_a_redirect_is_an_error_that_names_the_target():
 
 
 def test_a_2xx_body_that_does_not_match_the_schema_is_an_api_error():
-    client = _mock_client(lambda request: httpx.Response(200, json={"status": "ok"}))
+    client = mock_client(lambda request: httpx.Response(200, json={"status": "ok"}))
 
     with pytest.raises(ApiError) as excinfo:
         client.health()
@@ -284,7 +216,7 @@ def test_network_failures_are_api_unavailable(error):
         raise error
 
     with pytest.raises(ApiUnavailableError) as excinfo:
-        _mock_client(handler).health()
+        mock_client(handler).health()
 
     assert isinstance(excinfo.value, ApiClientError)
     assert excinfo.value.request_id
@@ -299,7 +231,7 @@ def test_network_failures_are_api_unavailable(error):
 ])
 def test_naive_datetimes_are_rejected_before_any_request(call):
     """The API reads a naive datetime as UTC; the dashboard works in local time, so it must say which."""
-    client = _mock_client(lambda request: pytest.fail("no request expected"))
+    client = mock_client(lambda request: pytest.fail("no request expected"))
 
     with pytest.raises(ValueError, match="timezone"):
         call(client)
@@ -312,7 +244,7 @@ def test_long_calls_get_a_longer_timeout_than_reads():
         timeouts[request.url.path] = request.extensions["timeout"]["read"]
         return httpx.Response(503, json={"error": {"code": "x", "message": "y", "request_id": "z"}})
 
-    client = _mock_client(handler)
+    client = mock_client(handler)
     for call in (client.health, client.forecast, client.explain):
         with pytest.raises(ApiError):
             call()

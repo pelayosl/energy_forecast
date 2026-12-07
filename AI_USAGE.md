@@ -153,3 +153,16 @@
 - Error del agente: un salto de línea escapado que el *heredoc* convertía en real, al editar tests (fallaban al
   importar, no en silencio); se corrigió con `Edit`.
 - Verificación: 695 passed; cliente contra uvicorn con `data/energy.db` (el `request_id` del 422 aparece en el log).
+
+### 3.2 — Vista de producto del dashboard
+- Hecho: `app.py` con navegación y `app_pages/product.py` (tarjetas de pico/valle/energía frente a la semana
+  anterior, dos gráficas ECharts, explicación con *badge* del proveedor, botones `POST /forecast` y `/explain`,
+  explorador de `/history`); lógica pura en `shaping.py` / `charts.py`; tests unitarios y `AppTest` contra la app real.
+- Decisiones del usuario: las dos gráficas, interfaz en inglés y horas siempre en Europe/Madrid.
+- Skills: `developing-with-streamlit` (leída del repo: la sesión no la cargaba) y `dataviz`; los colores por defecto
+  de Streamlit fallaban su validador (azul claro con contraste 1,79:1), se usa el par azul/naranja validado.
+- Review (7): 6 corregidos: aviso «sin previsión» junto a un error de la API, etiquetas repetidas al atrasar la hora,
+  «semana anterior» en UTC en vez de hora de Madrid, `API_URL` mal formado como traza, rango del histórico atado a la
+  última previsión, mensaje con rango vacío. Rechazado tras comprobarlo con `AppTest`: el `date_input` con `key`
+  conserva la selección cuando cambia su valor por defecto.
+- Verificación: 727 passed; dashboard contra uvicorn con `data/energy.db` (agent API y captura en Edge *headless*).

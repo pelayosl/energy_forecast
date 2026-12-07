@@ -43,9 +43,10 @@ def test_dashboard_imports_only_the_api_contracts():
         assert from_package <= ALLOWED, f"{path.name} imports {from_package - ALLOWED}"
 
 
-def test_importing_the_client_loads_no_database_or_service_code():
+def test_importing_the_dashboard_loads_no_database_or_service_code():
     """In a fresh interpreter: a transitive import (e.g. through `energy_forecast.api.__init__`) would show here."""
-    code = "import sys, dashboard.api_client; print(*sys.modules)"
+    modules = "dashboard.api_client, dashboard.shaping, dashboard.charts, dashboard.state"  # pages are scripts
+    code = f"import sys, {modules}; print(*sys.modules)"
     loaded = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                             cwd=DASHBOARD.parent).stdout.split()
 

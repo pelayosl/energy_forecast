@@ -1,0 +1,54 @@
+"""Streamlit glue shared by the pages: one API client, cached reads and error reporting with request ids.
+
+Tests replace `get_client` to run the pages against the in-process app or a fake transport.
+"""
+
+from datetime import datetime, timezone
+
+import streamlit as st
+
+from dashboard.api_client import ApiClient, ApiClientError, ApiError
+from energy_forecast.domain.models import Forecast, History
+
+READ_TTL = "60s"  # reads are cheap for the API; this only avoids refetching on every widget change
+MAX_RECORDED_ERRORS = 20
+ERRORS_KEY = "api_errors"  # newest first; the operations view (3.3) lists them
+
+
+@st.cache_resource
+def get_client() -> ApiClient:
+    return ApiClient.from_env()
+
+
+@st.cache_data(ttl=READ_TTL, show_spinner=False)
+def latest_forecast() -> Forecast | None:
+    return get_client().latest_forecast()
+
+
+@st.cache_data(ttl=READ_TTL, show_spinner=False)
+def history(start: datetime | None = None, end: datetime | None = None) -> History:
+    return get_client().history(start, end)
+
+
+def refresh() -> None:
+    """After a write (`POST /forecast`, `/explain`): the next reads go to the API."""
+    st.cache_data.clear()
+
+
+def init_session() -> None:
+    if ERRORS_KEY not in st.session_state:
+        st.session_state[ERRORS_KEY] = []
+
+
+def show_error(action: str, error: ApiClientError) -> None:
+    """Shows a failed call with its request id (the same id is in the API's access log) and records it."""
+    status = error.status_code if isinstance(error, ApiError) else None
+    code = error.code if isinstance(error, ApiError) else "api_unavailable"
+    st.session_state.setdefault(ERRORS_KEY, []).insert(0, {
+        "time": datetime.now(timezone.utc), "action": action, "status": status, "code": code,
+        "message": error.message, "request_id": error.request_id,
+    })
+    del st.session_state[ERRORS_KEY][MAX_RECORDED_ERRORS:]
+    where = f"HTTP {status} · `{code}`" if status is not None else "No answer from the API"
+    st.error(f"{error.message}\n\n{where} · request id `{error.request_id}`", title=f"{action} failed",
+             icon=":material/error:")

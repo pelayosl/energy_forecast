@@ -351,7 +351,8 @@ energy_forecast/       # raíz del repositorio
     bootstrap.py       # composición a partir de Settings
     config.py          # lectura de .env
     logging_config.py
-  dashboard/           # P. III: solo consume la API (api_client.py)
+  dashboard/           # P. III, Streamlit: solo consume la API. app.py (navegación) + app_pages/ (vistas),
+                       # api_client.py (HTTP), shaping.py y charts.py (lógica pura, con tests), state.py (caché)
   models/              # model.joblib (no versionado)
   reports/             # metrics.json, forecast_<origen>.json
   scripts/             # run_pipeline.sh (cron)
