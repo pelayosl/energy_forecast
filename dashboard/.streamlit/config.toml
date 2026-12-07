@@ -1,0 +1,11 @@
+# Read by `streamlit run dashboard/app.py` (script-level config). Chart colours: real demand is slot 1 (blue),
+# the prediction slot 2 (orange) on every chart. Pair checked with the dataviz skill's validator in both modes;
+# the light orange is under 3:1 against white, so the history table and the legends carry the values too.
+[theme.light]
+chartCategoricalColors = ["#257de0", "#f47230"]
+
+[theme.dark]
+chartCategoricalColors = ["#338ced", "#e76624"]
+
+[browser]
+gatherUsageStats = false
