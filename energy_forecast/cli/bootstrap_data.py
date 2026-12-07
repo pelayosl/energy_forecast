@@ -6,19 +6,21 @@ Used by the README quickstart, the CI integration job and the deploy build. The 
 `DATASET_PATH`, which can be a local path or a URL (`http(s)://`, `file://`), so a server with an empty disk can
 download it.
 
-Unlike `pipeline`, it makes no forecast: a build must not depend on Open-Meteo (nor on the dataset's last hour
+It is `PipelineService` without the forecast: a build must not depend on Open-Meteo (nor on the dataset's last hour
 being inside its window). The forecast belongs to the daily run.
 
-Same exit-code contract as the other CLIs: 0 ok, or the code of the first step that failed
-(2 bad input: missing file or URL, invalid schema, not enough history · 1 unexpected failure).
+Same exit-code contract as the other CLIs: 0 ok · 2 bad input (invalid configuration, missing file or URL,
+invalid schema, not enough history) · 1 unexpected failure.
 """
 
 import argparse
 import sys
-from collections.abc import Callable
 from pathlib import Path
 
-from energy_forecast.cli import EXIT_INPUT_ERROR, EXIT_OK, ingest, load_cli_settings, train
+from energy_forecast.bootstrap import build_pipeline_service
+from energy_forecast.cli import EXIT_INPUT_ERROR, EXIT_OK, exit_code_for, load_cli_settings
+from energy_forecast.cli.train import format_metrics_table
+from energy_forecast.config import Settings
 from energy_forecast.logging_config import get_logger, setup_logging
 
 logger = get_logger("cli.bootstrap_data")
@@ -36,38 +38,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def plan_steps(args: argparse.Namespace, model_exists: bool) -> list[tuple[str, Callable[[list[str]], int], list[str]]]:
-    """Steps to run, in order: `(name, main function, argv)`."""
-    common = (["--log-file", str(args.log_file)] if args.log_file else []) + (["-v"] if args.verbose else [])
-    steps = [("ingest", ingest.main, (["--input", args.input] if args.input else []) + common)]
-    if args.retrain or not model_exists:
-        steps.append(("train", train.main, common))
-    return steps
-
-
 def main(argv: list[str] | None = None) -> int:
-    """Runs the steps in order and returns 0, or the exit code of the first step that failed (1 or 2)."""
+    """Runs ingest (+ train when needed) and returns 0, or the exit code of the error that stopped it (1 or 2)."""
     args = parse_args(argv)
 
     settings = load_cli_settings()
     if settings is None:
         return EXIT_INPUT_ERROR
-    level = "DEBUG" if args.verbose else settings.log_level
-    setup_logging(level, log_file=args.log_file)
+    if args.input:
+        # `model_copy` skips the validators: resolve it here so a relative `--input` means what `DATASET_PATH` means
+        settings = settings.model_copy(update={"dataset_path": Settings.resolve_dataset_path(args.input)})
+    setup_logging("DEBUG" if args.verbose else settings.log_level, log_file=args.log_file)
 
-    model_exists = settings.model_path.exists()
-    steps = plan_steps(args, model_exists=model_exists)
-    logger.info("Bootstrap started: %s", " -> ".join(name for name, _, _ in steps))
-    if model_exists and not args.retrain:
-        logger.info("Keeping the existing model %s (use --retrain if the dataset changed)", settings.model_path)
-    for name, step_main, step_argv in steps:
-        code = step_main(step_argv)
-        # Each step reconfigures logging with the same options; restore it for this command's own messages
-        setup_logging(level, log_file=args.log_file)
-        if code != EXIT_OK:
-            logger.error("Bootstrap stopped: step '%s' failed with exit code %s", name, code)
-            return code
+    try:
+        result = build_pipeline_service(settings).run(train="always" if args.retrain else "auto", forecast=False)
+    except Exception as exc:
+        return exit_code_for(exc, logger)
 
+    if result.training is None:
+        logger.info("Kept the existing model %s (use --retrain if the dataset changed)", settings.model_path)
+    else:
+        print(format_metrics_table(result.training))
     logger.info("Bootstrap finished: data in the database and a trained model at %s", settings.model_path)
     return EXIT_OK
 

@@ -37,8 +37,11 @@ Las piezas marcadas como **(P. III)** se añaden en el Proyecto III sin cambiar 
   Lo hace a través de `dashboard/api_client.py` (`API_URL`, *timeouts*, cuerpo de error → `ApiError` con su
   `request_id`), que devuelve los mismos contratos Pydantic de la API (`domain.models`, `api.schemas`); un test
   comprueba que el dashboard no importa nada más del paquete (ni BD ni servicios).
-- El CLI `pipeline` encadena `ingest` → `train` → `forecast` usando los exit codes como contrato
-  (`scripts/run_pipeline.sh` lo lanza desde cron).
+- La orquestación `ingest` → `train` (si hace falta) → `forecast` es un servicio, `PipelineService`
+  ([`services/pipeline.py`](energy_forecast/services/pipeline.py)): orden, política de entrenamiento y parada en el
+  primer fallo (relanza el error original del paso). La usan los CLIs `pipeline` y `bootstrap_data` (sin `forecast`),
+  que solo traducen el error a exit code, y la usará la ejecución programada de la API (paso 4.3).
+  `scripts/run_pipeline.sh` lanza el CLI desde cron.
 
 ---
 
@@ -66,8 +69,8 @@ Las piezas marcadas como **(P. III)** se añaden en el Proyecto III sin cambiar 
 
 | Capa | Contiene | Responsabilidad | No puede |
 |---|---|---|---|
-| **Interfaz** | CLIs `ingest`, `train`, `forecast`, `pipeline`; rutas FastAPI (P. III) | Validar argumentos/peticiones, llamar a un servicio, elegir exit code o código HTTP, escribir informes | Lógica de negocio, leer CSV, SQL |
-| **Servicios** | `IngestionService`, `TrainingService`, `ForecastService`; `MonitoringService` (P. III) | Orquestar: pedir datos a la infraestructura, pasarlos al dominio y guardar resultados | Conocer HTTP o detalles de la BD (usa `Protocol`) |
+| **Interfaz** | CLIs `ingest`, `train`, `forecast`, `pipeline`, `bootstrap_data`; rutas FastAPI (P. III) | Validar argumentos/peticiones, llamar a un servicio, elegir exit code o código HTTP, escribir informes | Lógica de negocio, leer CSV, SQL |
+| **Servicios** | `IngestionService`, `TrainingService`, `ForecastService`; `MonitoringService`, `PipelineService` (P. III) | Orquestar: pedir datos a la infraestructura, pasarlos al dominio y guardar resultados | Conocer HTTP o detalles de la BD (usa `Protocol`) |
 | **Dominio** | Contratos y lógica pura | Transformar DataFrame → DataFrame / número / modelo | Cualquier I/O |
 | **Infraestructura** | Adaptadores de I/O detrás de un `Protocol` | Leer y escribir en BD, disco y red | Decisiones de negocio |
 
@@ -350,7 +353,7 @@ configuración es inválida (exit code `2`).
 energy_forecast/       # raíz del repositorio
   energy_forecast/
     domain/            # schema, models, errors, validator, features, modeling, evaluation, predictor, summary
-    services/          # ingestion, training, forecast, queries (lecturas de la API), monitoring (P. III)
+    services/          # ingestion, training, forecast, queries (lecturas de la API), monitoring, pipeline (P. III)
     infrastructure/    # dataset_source, db, repositories, weather_client, ai_client, model_store
     cli/               # ingest, train, forecast, pipeline, bootstrap_data
     api/               # FastAPI: app, errors, middleware, dependencies, schemas, routers (P. III)

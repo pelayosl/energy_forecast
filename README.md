@@ -269,13 +269,14 @@ puede buscar en este log junto a la causa del error. Un test lo comprueba contra
 
 ### Automatización
 
-**Orquestador.** `python -m energy_forecast.cli.pipeline` ejecuta los pasos en orden y usa sus exit codes como
-contrato entre ellos: un paso solo corre si el anterior devolvió `0`, y el pipeline devuelve el código del paso que
-falló. Así nunca se publica una previsión hecha con una ingesta fallida.
+**Orquestador.** `python -m energy_forecast.cli.pipeline` ejecuta los pasos en orden: un paso solo corre si el
+anterior terminó bien, y el pipeline devuelve el exit code del error que lo paró (`2` entrada, `1` sistema). Así
+nunca se publica una previsión hecha con una ingesta fallida. La orquestación vive en `PipelineService`, el mismo
+servicio que usan `bootstrap_data` y la ejecución programada de la API.
 
 ```text
-ingest ──0──► train (si hace falta) ──0──► forecast ──0──► exit 0
-   └─≠0─ STOP         └─≠0─ STOP              └─≠0─ STOP (exit = código del paso)
+ingest ──ok──► train (si hace falta) ──ok──► forecast ──ok──► exit 0
+   └─error─ STOP       └─error─ STOP             └─error─ STOP (exit según el error: 2 entrada · 1 sistema)
 ```
 
 - `--train auto` (por defecto): entrena solo si no hay modelo guardado. Entrenar es el paso lento y el modelo no
@@ -344,7 +345,7 @@ pytest -q -m "not integration" --cov=energy_forecast --cov-report=term-missing -
 | Modelo sklearn | Carga e inferencia de un modelo pequeño entrenado en un fixture (`small_trained_model` + `JoblibModelStore`) |
 | Servicios | Ingesta, entrenamiento y previsión de extremo a extremo con *fakes* (`tests/fakes.py`) de todos los `Protocol` |
 | Infraestructura | Repositorios SQL sobre SQLite en `tmp_path` (y los mismos tests de contrato contra los *fakes*), CSV, `JoblibModelStore`, Open-Meteo y NVIDIA con clientes HTTP falsos |
-| CLIs | Exit codes y salidas de `ingest`, `train` y `forecast` con la configuración apuntando a `tmp_path`; orquestador `pipeline` (orden de los pasos, parada en el primer fallo, política de entrenamiento y una ejecución completa con los pasos reales) |
+| CLIs | Exit codes y salidas de `ingest`, `train` y `forecast` con la configuración apuntando a `tmp_path`; `pipeline` y `bootstrap_data` con los pasos reales (exit code y ejecuciones registradas en `pipeline_runs` para cada fallo). El orden de los pasos y la política de entrenamiento, en los tests de `PipelineService` |
 | **Integración** (`-m integration`) | Pipeline completo `ingest → train → forecast` con los CLIs reales sobre la muestra real (`tests/test_integration.py`); validación de la muestra; llamadas reales a Open-Meteo y NVIDIA |
 
 Los tests de integración de Open-Meteo y NVIDIA necesitan red (y `NVIDIA_API_KEY` el segundo, que se salta si no

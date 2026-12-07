@@ -1,10 +1,11 @@
-"""Pipeline orchestrator: `ingest` → `train` (when needed) → `forecast`, stopping at the first failure.
+"""Pipeline CLI: `ingest` → `train` (when needed) → `forecast`, stopping at the first failure.
 
 Usage: python -m energy_forecast.cli.pipeline [--train {auto,always,never}] [--no-explain] [--log-file PATH] [-v]
 
-It runs the same CLIs a person would run by hand, in order. A step only runs if the previous one returned 0,
-and the pipeline returns the code of the step that failed. 
-Every step keeps its own error handling and is recorded in `pipeline_runs`.
+The orchestration (order, training policy, stop at the first failure) is `PipelineService`; this CLI only maps its
+result to the same outputs as the step CLIs (metrics table, forecast report) and its error to an exit code: 0 ok,
+2 bad input (missing dataset, not enough history, no model), 1 Open-Meteo down or unexpected error.
+Every step is recorded in `pipeline_runs`.
 
 Training is the slow step and the saved model does not need to change every day, so by
 default (`--train auto`) it only runs when there is no trained model yet.
@@ -14,23 +15,23 @@ default (`--train auto`) it only runs when there is no trained model yet.
 
 import argparse
 import sys
-import time
-from collections.abc import Callable
 from pathlib import Path
 
-from energy_forecast.cli import EXIT_INPUT_ERROR, EXIT_OK, forecast, ingest, load_cli_settings, train
+from energy_forecast.bootstrap import build_pipeline_service
+from energy_forecast.cli import EXIT_INPUT_ERROR, EXIT_OK, exit_code_for, load_cli_settings
+from energy_forecast.cli.forecast import format_forecast, report_path, write_report
+from energy_forecast.cli.train import format_metrics_table
 from energy_forecast.logging_config import get_logger, setup_logging
+from energy_forecast.services.pipeline import TRAIN_POLICIES
 
 logger = get_logger("cli.pipeline")
-
-TRAIN_AUTO, TRAIN_ALWAYS, TRAIN_NEVER = "auto", "always", "never"
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Reads the arguments; with `argv=None` uses the command line."""
     parser = argparse.ArgumentParser(description="Run the whole pipeline: ingest → train (when needed) → forecast.")
     parser.add_argument(
-        "--train", choices=[TRAIN_AUTO, TRAIN_ALWAYS, TRAIN_NEVER], default=TRAIN_AUTO,
+        "--train", choices=TRAIN_POLICIES, default="auto",
         help="auto (default): train only if there is no trained model; always: retrain; never: skip training.",
     )
     parser.add_argument(
@@ -42,24 +43,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _common_args(args: argparse.Namespace) -> list[str]:
-    """Logging arguments passed on to every step, so all of them write to the same log."""
-    common = ["--log-file", str(args.log_file)] if args.log_file else []
-    return common + (["-v"] if args.verbose else [])
-
-
-def plan_steps(args: argparse.Namespace, model_exists: bool) -> list[tuple[str, Callable[[list[str]], int], list[str]]]:
-    """Steps to run, in order: `(name, main function, argv)`."""
-    common = _common_args(args)
-    steps = [("ingest", ingest.main, common)]
-    if args.train == TRAIN_ALWAYS or (args.train == TRAIN_AUTO and not model_exists):
-        steps.append(("train", train.main, common))
-    steps.append(("forecast", forecast.main, common + ([] if args.explain else ["--no-explain"])))
-    return steps
-
-
 def main(argv: list[str] | None = None) -> int:
-    """Runs the steps in order and returns 0, or the exit code of the first step that failed (1 or 2)."""
+    """Runs the pipeline and returns 0, or the exit code of the error that stopped it (1 or 2)."""
     args = parse_args(argv)
 
     settings = load_cli_settings()
@@ -67,21 +52,17 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_INPUT_ERROR
     setup_logging("DEBUG" if args.verbose else settings.log_level, log_file=args.log_file)
 
-    steps = plan_steps(args, model_exists=settings.model_path.exists())
-    
-    logger.info("Pipeline started: %s", " -> ".join(name for name, _, _ in steps))
-    started = time.perf_counter()
-    for name, step_main, step_argv in steps:
-        step_started = time.perf_counter()
-        code = step_main(step_argv)
-        # Each step reconfigures logging with the same options; restore it for the orchestrator's own messages
-        setup_logging("DEBUG" if args.verbose else settings.log_level, log_file=args.log_file)
-        if code != EXIT_OK:
-            logger.error("Pipeline stopped: step '%s' failed with exit code %s", name, code)
-            return code
-        logger.info("Step '%s' finished in %.1f s", name, time.perf_counter() - step_started)
+    try:
+        result = build_pipeline_service(settings).run(train=args.train, explain=args.explain)
+        path = report_path(settings.reports_dir, result.forecast)
+        write_report(result.forecast, path)  # e.g. a read-only `reports/` → logged exit 1, not a raw traceback
+    except Exception as exc:
+        return exit_code_for(exc, logger)
 
-    logger.info("Pipeline finished in %.1f s", time.perf_counter() - started)
+    if result.training is not None:
+        print(format_metrics_table(result.training) + "\n")
+    print(format_forecast(result.forecast))
+    print(f"\nReport written to {path}")
     return EXIT_OK
 
 

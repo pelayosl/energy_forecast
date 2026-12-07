@@ -212,3 +212,18 @@
   ahora lee `--log-file`, como el resto de tests de CLI.
 - Verificación: 782 passed; prueba real con el dataset completo vía `file://` en una carpeta temporal (ingest + train
   en 11 s, segunda ejecución solo ingest, URL inexistente → exit 2).
+
+### 4.2 — `PipelineService`: la orquestación sale de los CLIs
+- Hecho: `services/pipeline.py` (orden, política de entrenamiento, parada en el primer fallo relanzando el error
+  original); `pipeline` y `bootstrap_data` quedan finos, con un único mapeo error → exit code (`cli/__init__.py`).
+- Decisiones del usuario: `ModelStore.exists()` en vez de mirar la ruta desde el CLI; sustituir los tests que
+  cambiaban `ingest/train/forecast.main` (ya no se llaman) por tests de comportamiento con los pasos reales, escritos
+  **antes** del cambio y en verde antes y después, más tests del servicio.
+- Review (6): 3 corregidos (fallo al escribir el informe → exit 1 con log y no traza; diagrama del README con el
+  contrato antiguo; orden de imports). Aceptado y documentado: el exit code depende del tipo de error y no del paso
+  (p. ej. `ValidationError` al entrenar pasa de 1 a 2). Rechazado: crear el cliente de IA sin usarlo en el build (no
+  hace red). Pospuesto a 4.3: un *engine* nuevo por llamada a `build_pipeline_service`.
+- Error del agente: dos tests de ejecución real «pasaban» sin comprobar nada tras el cambio (parcheaban `train.main`,
+  que ya no se llama); el agente lo vio y ahora comprueban el log y la salida.
+- Verificación: 792 passed; prueba real en carpeta temporal: `bootstrap_data` conserva el modelo y `pipeline`
+  predice con Open-Meteo real.
