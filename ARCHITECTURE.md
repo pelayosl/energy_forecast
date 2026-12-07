@@ -183,7 +183,7 @@ no escriben ni llaman a servicios externos, así que siguen funcionando con Open
 
 | Endpoint | Respuesta | Errores |
 |---|---|---|
-| `GET /forecast/latest` | `Forecast` de la última ejecución guardada, con la explicación que se le dio | 404 `not_found` si aún no hay ninguna |
+| `GET /forecast/latest` | `Forecast` de la última ejecución guardada, con la explicación que se le dio | 404 `forecast_not_found` si aún no hay ninguna |
 | `GET /history?start&end` | `History`: `{start, end, hours: [{time_utc, load_mw, predicted_mw}]}` | 422 si `start > end` o la ventana supera 31 días |
 | `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
 | `GET /metrics?days=7` | `LiveMetrics`: error en vivo de las previsiones guardadas frente a la demanda real (ver abajo) | 422 si `days` no es un entero entre 1 y 90 |
@@ -227,7 +227,7 @@ números enviados por el cliente, para que el LLM no «explique» datos inventad
 guardado con ella, y sustituye la explicación guardada. Así no llama a Open-Meteo ni carga el modelo: el texto
 cita las mismas cifras (temperatura, MAE del modelo que la hizo) que se usaron al predecir, y sirve para previsiones
 antiguas. A diferencia de `/forecast`, **no hay *fallback* al mock**: un fallo del proveedor es 502 `upstream_error`
-(504 si es *timeout*) y la explicación anterior se conserva, para que el fallo se vea en la demo. 404 `not_found` si
+(504 si es *timeout*) y la explicación anterior se conserva, para que el fallo se vea en la demo. 404 `forecast_not_found` si
 no hay previsión para ese origen; 409 `summary_not_stored` si se guardó antes de que existieran los resúmenes (basta
 un `POST /forecast` nuevo). Dos `/explain` simultáneos sobre la misma previsión: gana el último (aceptado; no hay
 bloqueo).
@@ -262,6 +262,11 @@ cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorRes
 | `ModelNotFoundError` | 503 | `model_unavailable` | Texto fijo |
 | `ExternalServiceError` (Open-Meteo, NVIDIA) | 502 | `upstream_error` | Texto fijo |
 | `ExternalTimeoutError` (subclase de la anterior): Open-Meteo o NVIDIA sin respuesta a tiempo | 504 | `upstream_timeout` | Texto fijo |
+| `ForecastNotFoundError`: no hay previsión guardada (para ese origen o ninguna) | 404 | `forecast_not_found` | Mensaje de la excepción |
+| `SummaryNotStoredError`: la previsión se guardó sin resumen | 409 | `summary_not_stored` | Mensaje de la excepción |
+| `AppError` de la propia API (404, 401, 409…) | el suyo | el suyo | el suyo |
+| Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
+| Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
 
 **Fallos de dependencias externas** (paso 1.4). Open-Meteo sirve previsiones para horas de hoy − 93 días a
 hoy + 15 días (comprobado el 2026-11-30); el cliente pide solo de hoy − 92 a hoy + 14 (un día de margen a cada lado,
@@ -273,9 +278,6 @@ Con los reintentos de urllib3 montados, un *read timeout* llega como `requests.C
 `MaxRetryError(ReadTimeoutError)`, no como `requests.Timeout`: el cliente mira la causa para dar 504. El cliente de
 NVIDIA reconoce el `InferenceTimeoutError` de `huggingface_hub` (subclase de `TimeoutError`). El *timeout* de
 Open-Meteo (10 s) es por intento: con 3 reintentos y *backoff*, una petición puede tardar ~45 s antes del 504.
-| `AppError` de la propia API (404, 401, 409…) | el suyo | el suyo | el suyo |
-| Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
-| Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
 
 Las validaciones siempre son 422, nunca 400. En los 5xx el cliente recibe un texto fijo y la causa real (URL, detalle
 del proveedor, traza) se escribe en el log con el `request_id`. Un `ValueError` del servicio no se traduce: es un 500,

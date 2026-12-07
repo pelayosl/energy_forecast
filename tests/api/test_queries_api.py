@@ -86,7 +86,7 @@ def test_latest_forecast_before_any_forecast_is_404(client):
 
     assert response.status_code == 404
     error = response.json()["error"]
-    assert error["code"] == "not_found"
+    assert error["code"] == "forecast_not_found"
     assert "POST /forecast" in error["message"]
 
 

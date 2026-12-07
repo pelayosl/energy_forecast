@@ -85,7 +85,7 @@ class ApiClient:
         try:
             return self._call("GET", "/forecast/latest", Forecast)
         except ApiError as error:
-            if error.status_code == 404 and error.code == "not_found":  # the API's own 404, not a wrong URL
+            if error.status_code == 404 and error.code == "forecast_not_found":  # not a route 404 or a wrong URL
                 return None
             raise
 

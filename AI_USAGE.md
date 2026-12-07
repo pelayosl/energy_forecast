@@ -189,6 +189,10 @@
   habría registrado (ahora solo `producto/versión`), error silenciado al leer el último día con datos, comando de
   uvicorn sin `--no-access-log` en `AGENTS.md`. Rechazado: «una semana antes» en hora de Madrid (dashboard) frente a
   168 h (resumen de la IA) difiere solo en las semanas de cambio de hora; unificarlo tocaría el contrato del borde IA.
-  Pendiente de decisión del usuario: la API usa `not_found` tanto para «sin previsión» como para una ruta inexistente.
-- Verificación: 760 passed; tests de la línea (incluidos intentos de falsificar campos) y del dashboard contra la app
-  real.
+  El usuario decidió separar «sin previsión» de una ruta inexistente: nuevo código 404 `forecast_not_found` (contrato
+  en ARCHITECTURE §4), que es lo único que el dashboard trata como «aún no hay previsión».
+  Su review (4): 3 corregidos (el código en un solo sitio, test del mapeo, filas en la tabla de errores de
+  ARCHITECTURE §4, que además estaba partida por un párrafo); rechazado: API antigua con dashboard nuevo, se despliegan
+  juntos.
+- Verificación: 760 passed (766 tras `forecast_not_found`); tests de la línea (incluidos intentos de falsificar
+  campos) y del dashboard contra la app real.

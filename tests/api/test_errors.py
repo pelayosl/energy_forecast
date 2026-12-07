@@ -19,6 +19,7 @@ from energy_forecast.config import Settings
 from energy_forecast.domain.errors import (
     ExternalServiceError,
     ExternalTimeoutError,
+    ForecastNotFoundError,
     InsufficientHistoryError,
     ModelNotFoundError,
     SchemaError,
@@ -34,6 +35,7 @@ ERRORS: dict[str, Exception] = {
     "insufficient_history": InsufficientHistoryError("There are no observations in the database: run `ingest` first"),
     "validation": ValidationError("load_mw must be >= 0"),
     "schema": SchemaError("Missing columns: ['load_mw']"),
+    "forecast_not_found": ForecastNotFoundError("No forecast stored for origin 2026-10-08T00:00:00+00:00"),
     "model_not_found": ModelNotFoundError(f"No model at C:/models/model.joblib ({INTERNAL_DETAIL})"),
     "external_service": ExternalServiceError(f"NVIDIA API request failed: {INTERNAL_DETAIL}"),
     "external_timeout": ExternalTimeoutError(f"Open-Meteo timed out: {INTERNAL_DETAIL}"),
@@ -110,6 +112,7 @@ def _assert_error_body(response, code: str) -> dict:
         ("insufficient_history", 422, "insufficient_history"),
         ("validation", 422, "validation_error"),
         ("schema", 422, "validation_error"),  # subclass of ValidationError
+        ("forecast_not_found", 404, "forecast_not_found"),  # not the route 404 `not_found`
     ],
 )
 def test_client_errors_keep_the_domain_message(client, name, status_code, code):

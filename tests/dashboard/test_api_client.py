@@ -126,7 +126,7 @@ def test_explain_without_a_stored_forecast_is_404(client):
         client.explain()
 
     assert excinfo.value.status_code == 404
-    assert excinfo.value.code == "not_found"
+    assert excinfo.value.code == "forecast_not_found"
 
 
 def test_model_without_a_trained_model_is_503(observations, weather):
@@ -143,7 +143,7 @@ def test_each_request_sends_a_new_request_id_and_the_dashboard_user_agent():
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(404, json={"error": {"code": "not_found", "message": "none",
+        return httpx.Response(404, json={"error": {"code": "forecast_not_found", "message": "none",
                                                    "request_id": request.headers["X-Request-ID"]}})
 
     client = mock_client(handler)
@@ -192,6 +192,18 @@ def test_a_404_that_is_not_the_api_is_an_error_not_an_empty_state():
         client.latest_forecast()
 
     assert excinfo.value.code == "http_404"
+
+
+def test_an_unknown_route_on_the_api_is_an_error_not_an_empty_state(observations, weather):
+    """`API_URL` with a path prefix reaches our API but no route: its 404 is `not_found`, not "no forecast yet"."""
+    http = TestClient(build_app(observations, FakeModelStore(), weather), base_url="http://testserver/prefix")
+    client = ApiClient(http)
+
+    with pytest.raises(ApiError) as excinfo:
+        client.latest_forecast()
+
+    assert excinfo.value.status_code == 404
+    assert excinfo.value.code == "not_found"
 
 
 def test_a_redirect_is_an_error_that_names_the_target():
