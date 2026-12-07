@@ -240,6 +240,9 @@ class FakeModelStore:
             raise ModelNotFoundError("No trained model in the fake store")
         return self._stored
 
+    def exists(self) -> bool:
+        return self._stored is not None
+
 
 class FakeAIClient:
     """`AIClient` that returns a fixed text and records the summaries it receives."""

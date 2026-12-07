@@ -19,12 +19,13 @@ from energy_forecast.infrastructure.repositories import (
     SqlPredictionRepository,
 )
 from energy_forecast.infrastructure.weather_client import OpenMeteoForecastClient
+from energy_forecast.logging_config import get_logger
 from energy_forecast.services.forecast import ForecastService
 from energy_forecast.services.health import HealthService
 from energy_forecast.services.ingestion import IngestionService
 from energy_forecast.services.monitoring import MonitoringService
+from energy_forecast.services.pipeline import PipelineService
 from energy_forecast.services.queries import ForecastQueryService
-from energy_forecast.logging_config import get_logger
 from energy_forecast.services.training import TrainingService
 
 logger = get_logger("bootstrap")
@@ -79,6 +80,28 @@ def build_forecast_service(settings: Settings, ai_status: AIStatusRecorder | Non
         predictions=SqlPredictionRepository(engine),
         runs=SqlPipelineRunRepository(engine),
         ai_client=_ai_client(settings, ai_status),
+    )
+
+
+def build_pipeline_service(settings: Settings, ai_status: AIStatusRecorder | None = None) -> PipelineService:
+    """The three step services (as `build_ingestion_service`, `build_training_service` and `build_forecast_service`
+    build them, over one engine) + the `JoblibModelStore` for the "is there a model?" check."""
+    engine = _database(settings)
+    observations = SqlObservationRepository(engine)
+    runs = SqlPipelineRunRepository(engine)
+    model_store = _model_store(settings)
+    return PipelineService(
+        ingestion=IngestionService(CsvDatasetSource(settings.dataset_path), observations, runs),
+        training=TrainingService(observations, model_store, runs),
+        forecasting=ForecastService(
+            observations=observations,
+            weather=OpenMeteoForecastClient(),
+            model_store=model_store,
+            predictions=SqlPredictionRepository(engine),
+            runs=runs,
+            ai_client=_ai_client(settings, ai_status),
+        ),
+        model_store=model_store,
     )
 
 

@@ -1,0 +1,83 @@
+"""Use case: the whole batch pipeline, `ingest` → `train` (when needed) → `forecast`, stopping at the first failure.
+
+Shared by the `pipeline` and `bootstrap_data` CLIs and, from step 4.3, by the API's scheduled run, so the order of
+the steps and the training policy live in one place and not in any interface.
+"""
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal, TypeVar, get_args
+
+from energy_forecast.domain.models import Forecast, IngestionReport, TrainingResult
+from energy_forecast.infrastructure.model_store import ModelStore
+from energy_forecast.logging_config import get_logger
+from energy_forecast.services.forecast import ForecastService
+from energy_forecast.services.ingestion import IngestionService
+from energy_forecast.services.training import TrainingService
+
+logger = get_logger("pipeline")
+
+# auto: train only if there is no model yet (training is the slow step and the model need not change every day)
+TrainPolicy = Literal["auto", "always", "never"]
+TRAIN_POLICIES: tuple[str, ...] = get_args(TrainPolicy)
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class PipelineResult:
+    """What each step returned; `None` for a step that did not run."""
+    ingestion: IngestionReport
+    training: TrainingResult | None
+    forecast: Forecast | None
+
+
+class PipelineService:
+    """Runs the step services in order. Each step records its own run in `pipeline_runs`; on a failure this service
+    re-raises that step's original error, so the caller maps it to an exit code or an HTTP status as it would for
+    the step on its own."""
+
+    def __init__(
+        self,
+        ingestion: IngestionService,
+        training: TrainingService,
+        forecasting: ForecastService,
+        model_store: ModelStore,
+    ) -> None:
+        self._ingestion = ingestion
+        self._training = training
+        self._forecasting = forecasting
+        self._model_store = model_store
+
+    def run(self, train: TrainPolicy = "auto", forecast: bool = True, explain: bool = True) -> PipelineResult:
+        """`forecast=False` stops after training (the deploy build: no call to Open-Meteo); `explain=False` makes
+        the forecast without the AI explanation."""
+        if train not in TRAIN_POLICIES:
+            raise ValueError(f"Unknown training policy '{train}', expected one of {TRAIN_POLICIES}")
+        names = ["ingest"]
+        if train == "always" or (train == "auto" and not self._model_store.exists()):
+            names.append("train")
+        if forecast:
+            names.append("forecast")
+
+        logger.info("Pipeline started: %s", " -> ".join(names))
+        started = time.perf_counter()
+        ingestion = self._step("ingest", self._ingestion.run)
+        training = self._step("train", self._training.train) if "train" in names else None
+        result = (
+            self._step("forecast", lambda: self._forecasting.forecast(explain=explain)) if forecast else None
+        )
+        logger.info("Pipeline finished in %.1f s", time.perf_counter() - started)
+        return PipelineResult(ingestion=ingestion, training=training, forecast=result)
+
+    @staticmethod
+    def _step(name: str, call: Callable[[], T]) -> T:
+        started = time.perf_counter()
+        try:
+            result = call()
+        except Exception:
+            logger.error("Pipeline stopped: step '%s' failed", name)
+            raise
+        logger.info("Step '%s' finished in %.1f s", name, time.perf_counter() - started)
+        return result
