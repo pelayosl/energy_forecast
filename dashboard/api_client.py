@@ -22,8 +22,10 @@ DEFAULT_API_URL = "http://localhost:8000"
 USER_AGENT = f"energy-forecast-dashboard/{__version__}"
 REQUEST_ID_HEADER = "X-Request-ID"
 # Reads only touch the API's database; `/forecast` and `/explain` also wait for Open-Meteo and the AI provider
-READ_TIMEOUT = httpx.Timeout(10.0)
-LONG_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
+# Plain values, not `httpx.Timeout`: the `TestClient` is an `httpx2.Client`, which rejects httpx objects (2.18+)
+Timeout = float | tuple[float, float, float, float]  # seconds, or (connect, read, write, pool)
+READ_TIMEOUT: Timeout = 10.0
+LONG_TIMEOUT: Timeout = (10.0, 60.0, 60.0, 60.0)
 MAX_ERROR_TEXT = 200  # of a non-JSON error body (e.g. a proxy page)
 
 Contract = TypeVar("Contract", bound=BaseModel)
@@ -125,7 +127,7 @@ class ApiClient:
 
     # --- Transport ---------------------------------------------------------------------------------------------
 
-    def _call(self, method: str, path: str, contract: type[Contract], *, timeout: httpx.Timeout = READ_TIMEOUT,
+    def _call(self, method: str, path: str, contract: type[Contract], *, timeout: Timeout = READ_TIMEOUT,
               **kwargs: Any) -> Contract:
         request_id = uuid.uuid4().hex
         headers = {REQUEST_ID_HEADER: request_id, "User-Agent": USER_AGENT}

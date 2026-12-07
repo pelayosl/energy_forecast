@@ -196,3 +196,5 @@
   juntos.
 - Verificación: 760 passed (766 tras `forecast_not_found`); tests de la línea (incluidos intentos de falsificar
   campos) y del dashboard contra la app real.
+- CI en rojo tras abrir el PR: `httpx2` 2.18 (el `TestClient` de Starlette) rechaza objetos `httpx.Timeout`; en
+  local había 2.16. El agente lo reprodujo con las versiones de CI y pasó los *timeouts* a número/tupla.
