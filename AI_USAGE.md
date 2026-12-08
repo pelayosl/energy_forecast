@@ -227,3 +227,19 @@
   que ya no se llama); el agente lo vio y ahora comprueban el log y la salida.
 - Verificación: 792 passed; prueba real en carpeta temporal: `bootstrap_data` conserva el modelo y `pipeline`
   predice con Open-Meteo real.
+
+### 4.3 — Ejecución programada: `POST /pipeline/run` + GitHub Actions
+- Hecho: endpoint con `Bearer PIPELINE_TOKEN` (tiempo constante), una ejecución a la vez (409), `PipelineService`
+  construido una vez por app; `daily-pipeline.yml` (05:00 UTC + manual, se salta sin `PROD_URL`) →
+  `scripts/trigger_pipeline.sh` (despierta con `/health`, un solo POST). Nuevo mapeo `DataLoadError` → 502.
+- Decisiones del usuario: **síncrono** (200 con el resumen; el job sale en rojo si falla) frente al 202 en segundo
+  plano del plan, tras pedir más explicación; sin token configurado → 503 `pipeline_run_disabled`.
+- Review (7): 4 corregidos (presupuesto de tiempos del script dentro del `timeout-minutes`, token con espacios o
+  salto de línea, `PROD_URL` pasado por `env` y no interpolado en el shell, token por stdin y no en los argumentos de
+  `curl`). Rechazados: 503 antes del 401 (decisión del usuario), «segundos» (medido: 2,2 s; 8,7 s reentrenando).
+  Pospuesto a 6.4: bloqueos de escritura de SQLite durante la ingesta (1,6 s medidos, por debajo de la espera de 5 s).
+- Error del agente: `TrainPolicy` en `services/` hacía que `api/schemas.py` (que importa el dashboard) arrastrara la
+  capa de servicios; se movió a `domain/models.py`. El `run:` del workflow era YAML inválido (`": "` dentro del JSON);
+  lo marcó el IDE y se pasó a bloque `|`.
+- Verificación: 812 passed; API real con `uvicorn` y el dataset completo, vía el script del workflow: 200, 401
+  (exit 22), 409 con dos llamadas a la vez, ejecuciones visibles en `/pipeline/status`, token ausente del log.

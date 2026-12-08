@@ -305,6 +305,28 @@ repositorio como carpeta de inicio (o el script anterior con el `bash.exe` de Gi
 El orquestador es deliberadamente simple: un script y una línea de cron, sin Airflow ni similares. CI y cron
 tienen papeles distintos: el CI comprueba el código en cada push; cron ejecuta la corrida de datos.
 
+**Desplegado: GitHub Actions + `POST /pipeline/run`.** En Render no hay cron gratuito ni terminal, así que la corrida
+diaria la lanza [`.github/workflows/daily-pipeline.yml`](.github/workflows/daily-pipeline.yml) (05:00 UTC, y a mano
+con *Run workflow*): llama a la API desplegada con [`scripts/trigger_pipeline.sh`](scripts/trigger_pipeline.sh), que
+primero la despierta con `GET /health` y luego hace un único `POST /pipeline/run` con `Authorization: Bearer
+<PIPELINE_TOKEN>`. La API ejecuta el mismo `PipelineService` que el CLI y **espera a que termine**, así que el job sale
+en rojo si la corrida falla (con el `request_id` para buscarla en los logs) y la corrida queda en
+`GET /pipeline/status` y en la vista de operación del dashboard. Configuración en GitHub (*Settings → Secrets and
+variables → Actions*): variable `PROD_URL` (URL de la API) y secreto `PIPELINE_TOKEN` (el mismo valor que en Render).
+Sin `PROD_URL` el job se salta. Sin `PIPELINE_TOKEN` en el servidor el endpoint responde 503 (desactivado).
+
+| | Local | Desplegado |
+|---|---|---|
+| Quién lo lanza | cron / Programador de tareas | GitHub Actions (`schedule` + `workflow_dispatch`) |
+| Qué ejecuta | `scripts/run_pipeline.sh` → CLI `pipeline` | `scripts/trigger_pipeline.sh` → `POST /pipeline/run` |
+| Dónde se ve el resultado | `logs/pipeline_<fecha>.log`, exit code | Job de Actions, logs de la API, `/pipeline/status`, dashboard |
+
+Para probarlo en local, con la API arrancada y `PIPELINE_TOKEN` definido en ella y en la terminal:
+
+```bash
+PIPELINE_TOKEN=... bash scripts/trigger_pipeline.sh http://127.0.0.1:8000 '{"explain": false}'
+```
+
 ### Ejemplo de salida
 
 `reports/forecast_<origen en UTC>.json` sigue el contrato de salida de [`ARCHITECTURE.md`](ARCHITECTURE.md) (§4.2), con la misma
