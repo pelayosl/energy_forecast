@@ -1,0 +1,46 @@
+# Render Blueprint (step 5.4, decisions D2 and D4): the API and the dashboard as two free Python web services.
+# Docs: https://render.com/docs/blueprint-spec. Same commands as local (README "API y dashboard"); Python comes
+# from .python-version (3.12, latest patch). Secrets never have a value here: Render asks for them (`sync: false`)
+# or generates them (`generateValue`).
+#
+# Free plan: 512 MB, sleeps after 15 min without traffic (~1 min to wake up), ephemeral disk. The build downloads
+# the dataset and trains the model, so every deploy starts from a working state; what the API writes afterwards
+# (forecasts, pipeline runs, newer data from the daily run) is lost when the instance restarts or sleeps.
+
+services:
+  - type: web
+    name: energy-forecast-api
+    runtime: python
+    plan: free
+    region: frankfurt   # closest to Spain; cannot change after creation (decided by the user)
+    autoDeployTrigger: commit
+    # Install, then ingest the published CSV and train (no forecast: the build must not depend on Open-Meteo)
+    buildCommand: pip install -r requirements.txt && python -m energy_forecast.cli.bootstrap_data
+    startCommand: python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health   # always 200 while the process serves; its body says what is degraded
+    envVars:
+      - key: DATASET_PATH   # the CSV dsia-dataset publishes daily (D2)
+        value: https://github.com/pelayosl/dsia-dataset/releases/download/dataset-latest/energy_weather_es_hourly.csv
+      - key: AI_PROVIDER
+        value: nvidia       # decided by the user; `mock` needs no key
+      - key: NVIDIA_API_KEY
+        sync: false         # secret: entered in the Render Dashboard, required at build and start with nvidia
+      - key: PIPELINE_TOKEN
+        generateValue: true # secret: copy it from the Environment page into the GitHub secret PIPELINE_TOKEN
+      - key: LOG_LEVEL
+        value: INFO
+
+  - type: web
+    name: energy-forecast-dashboard
+    runtime: python
+    plan: free
+    region: frankfurt
+    autoDeployTrigger: commit
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m streamlit run dashboard/app.py --server.port $PORT --server.address 0.0.0.0
+    healthCheckPath: /_stcore/health
+    envVars:
+      # The API's public URL (https://<api>.onrender.com). Free services can't receive private-network traffic
+      # and a Blueprint can't reference another service's public URL, so it is set once the API exists
+      - key: API_URL
+        sync: false
