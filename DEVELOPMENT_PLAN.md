@@ -222,7 +222,7 @@ Each row: files → tests → done criteria. Mark the row ✅ in this file when 
 
 | # | What | Done when |
 |---|---|---|
-| 5.0 | Ask the user whether to install the Render plugin (OAuth to their account, §6.1). Without it, write `render.yaml` from Render's docs | Decision recorded here |
+| 5.0 ✅ | Ask the user whether to install the Render plugin (OAuth to their account, §6.1). Without it, write `render.yaml` from Render's docs. **Decided by the user (2026-12-08):** install it (Render v0.2.2, partner-reviewed, `render-oss/render-plugin-claude-code`); the user installs it and does the OAuth, and can revoke access after Phase 5 | Decision recorded here |
 | 5.1 | Production start commands: API `uvicorn energy_forecast.api.app:create_app --factory --no-access-log --host 0.0.0.0 --port $PORT`; dashboard `python -m streamlit run dashboard/app.py --server.port $PORT --server.address 0.0.0.0` (`-m` puts the repo root on `sys.path`, found in 3.2); no code differences between local and prod | Local "prod rehearsal" in a clean venv passes the smoke test |
 | 5.2 | `.env.example` lists **every** variable (`API_URL`, `PIPELINE_TOKEN`, `AI_MOCK_MODE`, …), safe defaults = mock | Service starts with zero variables set |
 | 5.3 | `scripts/smoke_test.sh <BASE_URL>`: `/health` (90 s timeout for cold start) + `/forecast` contract + `/metrics`; exit code = verdict. Also `smoke.yml` workflow (`workflow_dispatch`) against `vars.PROD_URL` | Smoke OK locally and in Actions |

@@ -254,3 +254,8 @@
   de una ingesta que falla después de validar (esas filas sí se rechazaron; coherente con la decisión de solo añadir).
 - Verificación: 833 passed; CSV real (0 rechazos) con 4 filas corrompidas a mano, dos ingestas sobre una copia de la BD
   anterior al paso: tabla creada sin migración, 4 filas por ejecución, `rows_rejected: 4` en la API real.
+
+### 5.0 — Plugin de Render
+- Decisiones del usuario: instalar el plugin oficial de Render (v0.2.2, revisado por el partner) para validar
+  `render.yaml` y leer los logs de build/deploy; lo instala el usuario (OAuth a su cuenta) y puede revocarlo al acabar.
+- Hecho: el agente solo recomendó y registró la decisión; no tiene la CLI `claude` en el PATH ni puede hacer el OAuth.
