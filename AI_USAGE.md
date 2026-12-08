@@ -243,3 +243,14 @@
   lo marcó el IDE y se pasó a bloque `|`.
 - Verificación: 812 passed; API real con `uvicorn` y el dataset completo, vía el script del workflow: 200, 401
   (exit 22), 409 con dos llamadas a la vez, ejecuciones visibles en `/pipeline/status`, token ausente del log.
+
+### 4.4 — Cuarentena de filas rechazadas
+- Hecho: tabla `rejected_observations` (fila original en JSON, motivo, `run_id`, posición en el origen), guardada antes
+  del *upsert*; `rows_rejected` por ejecución en `/pipeline/status`; reprocesar = volver a ingerir (documentado).
+- Decisiones del usuario: la tabla solo crece (cada ingesta guarda sus rechazos); recuento por ejecución en
+  `PipelineRun` en vez de un total único.
+- Review (5): 4 corregidos (`to_json` redondeaba a 10 decimales, `row_index` dependía del índice del origen, «línea del
+  CSV = `row_index` + 2» falso con líneas en blanco, `raw` no es el texto del fichero). Rechazado: borrar la cuarentena
+  de una ingesta que falla después de validar (esas filas sí se rechazaron; coherente con la decisión de solo añadir).
+- Verificación: 833 passed; CSV real (0 rechazos) con 4 filas corrompidas a mano, dos ingestas sobre una copia de la BD
+  anterior al paso: tabla creada sin migración, 4 filas por ejecución, `rows_rejected: 4` en la API real.
