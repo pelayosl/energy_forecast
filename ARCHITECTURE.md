@@ -267,7 +267,8 @@ ella (`null` si no hay): si varias ejecuciones predijeron la misma hora, gana la
 antelación) y, a igual origen, la guardada la última. Salen todas las horas observadas (aunque su demanda sea `null`)
 y las horas futuras que solo tienen predicción.
 
-**Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log`. Con `--factory` importar
+**Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log` (en Render, además
+`--host 0.0.0.0 --port $PORT`). Con `--factory` importar
 el módulo no tiene efectos (no lee `.env` ni configura logs) y una configuración inválida para el proceso al
 arrancar. Los servicios se construyen con `bootstrap` desde los `Settings` de `create_app` la primera vez que una
 ruta los necesita y se reutilizan ([`api/dependencies.py`](energy_forecast/api/dependencies.py)).

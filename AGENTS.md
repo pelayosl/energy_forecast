@@ -23,6 +23,8 @@ python -m energy_forecast.cli.ingest | train | forecast | pipeline     # CLIs (e
 python -m energy_forecast.cli.bootstrap_data   # clean clone → DB + model (ingest, train if none); CI + deploy build
 python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log   # API on :8000 (own access log)
 python -m streamlit run dashboard/app.py    # dashboard on :8501 (API_URL, default the local API); `-m` puts the root on sys.path
+# Production (Render): the same commands plus `--host 0.0.0.0 --port $PORT` (API) and
+# `--server.port $PORT --server.address 0.0.0.0` (dashboard); no other difference
 ```
 
 Tests need no keys or network: `AI_PROVIDER=mock` is the default and external clients have fakes in `tests/fakes.py`.

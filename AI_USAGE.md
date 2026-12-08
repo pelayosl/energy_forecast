@@ -267,3 +267,13 @@
 - Error del agente: el `run:` con `": "` era YAML inválido (como en 4.3), se pasó a bloque `|`; el comando de la release
   se dio con continuaciones `\` de bash y el usuario usa PowerShell (falló sin dejar restos; se repitió en una línea).
 - Verificación: `ingest` desde la URL de la release en una BD temporal: 69 568 filas, 0 rechazadas.
+
+### 5.1 — Comandos de arranque en producción
+- Hecho: sin cambios de código (la configuración ya sale del entorno y `PORT` es solo un argumento); comandos de
+  producción en README, AGENTS y ARCHITECTURE.
+- Review (0): diff solo de documentación, sin hallazgos.
+- Error del agente: el primer ensayo usó `PORT=10000 cmd --port $PORT`, que expande `$PORT` antes de asignarlo
+  (fallo del ensayo, no de la app); se repitió con `export PORT`, como hace Render.
+- Verificación: 829 passed; ensayo en un clon limpio con Python 3.12, solo `requirements.txt` y sin `.env`:
+  `bootstrap_data` desde la URL del dataset (~20 s), `/health` ok, `POST /forecast` 200, `/pipeline/run` 503 sin token
+  y las dos vistas del dashboard sin errores contra esa API (líneas `client=energy-forecast-dashboard` en su log).

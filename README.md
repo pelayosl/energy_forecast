@@ -245,6 +245,18 @@ python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log  
 python -m streamlit run dashboard/app.py                                        # dashboard en http://localhost:8501
 ```
 
+En producción (Render) son los mismos comandos, solo cambian el puerto (`$PORT`, que pone la plataforma) y la
+interfaz de escucha; no hay ramas de código para producción:
+
+```bash
+python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log --host 0.0.0.0 --port $PORT
+python -m streamlit run dashboard/app.py --server.port $PORT --server.address 0.0.0.0   # con API_URL = URL de la API
+```
+
+Ensayo hecho (2026-12-08) en un clon limpio con Python 3.12 y solo `requirements.txt`: `bootstrap_data` desde la URL
+del dataset (~20 s, 69 568 filas, HGB con MAE de test 635 MW), los dos comandos con `PORT` exportado, `/health` en
+`ok`, `POST /forecast` 200 y las dos vistas del dashboard cargadas contra esa API.
+
 El dashboard solo habla HTTP con la API de `API_URL` (por defecto `http://localhost:8000`); ver
 [`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (previsión de 24 h, picos, comparación con
 la semana anterior, explicación IA e histórico) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del
