@@ -6,6 +6,10 @@ marked `integration`, so CI skips it.
 
 from datetime import datetime, timedelta, timezone
 
+import http.server
+import threading
+import time
+
 import pandas as pd
 import pytest
 import requests
@@ -349,3 +353,53 @@ def test_open_meteo_real_request():
     assert len(forecast) == HORIZON_HOURS
     assert forecast[WEATHER_COLUMNS].notna().all().all()
     assert forecast["temperature_2m"].between(-20, 50).all()
+
+
+# ---------------------------------------------------------------- rate limits (found in the first Render deploy)
+
+
+class _RateLimitedOpenMeteo(http.server.BaseHTTPRequestHandler):
+    """Open-Meteo from a shared cloud IP: 429 with a long `Retry-After`. Counts the requests it receives."""
+    requests_seen = 0
+
+    def do_GET(self):
+        type(self).requests_seen += 1
+        body = b'{"error": true, "reason": "Hourly API request limit exceeded. Please try again in the next hour."}'
+        self.send_response(429)
+        self.send_header("Retry-After", "8")  # short, so a client that still honours it fails the test in seconds
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def rate_limited_url(monkeypatch):
+    _RateLimitedOpenMeteo.requests_seen = 0
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RateLimitedOpenMeteo)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    # The real session (retries included) against a local server instead of api.open-meteo.com
+    monkeypatch.setattr("energy_forecast.infrastructure.weather_client.FORECAST_URL",
+                        f"http://127.0.0.1:{server.server_port}/v1/forecast")
+    yield
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_rate_limit_fails_at_once_with_its_reason_instead_of_waiting_for_retry_after(rate_limited_url):
+    # Arrange: on Render, urllib3 slept for the 429's `Retry-After` (no upper bound), so /forecast hung for minutes
+    client = OpenMeteoForecastClient(clock=lambda: ORIGIN + timedelta(hours=1))
+    started = time.monotonic()
+
+    # Act
+    with pytest.raises(ExternalServiceError) as error:
+        client.next_hours(ORIGIN)
+
+    # Assert: one request, no sleep, and the reason says which limit was hit
+    assert time.monotonic() - started < 5
+    assert _RateLimitedOpenMeteo.requests_seen == 1
+    assert "429" in str(error.value) and "Hourly API request limit exceeded" in str(error.value)

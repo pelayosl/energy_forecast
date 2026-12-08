@@ -29,7 +29,7 @@ logger = get_logger("weather_client")
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 REQUEST_TIMEOUT_S = 10
-RETRIES = 3  # connection errors, 429 and 5xx, with exponential backoff
+RETRIES = 3  # connection errors and 5xx, with exponential backoff (never 429: see `_default_session`)
 HOUR_FORMAT = "%Y-%m-%dT%H:%M"  # format of `start_hour` / `end_hour` and of the `time` of the response
 # Target hours we ask for: from today - PAST_DAYS (00:00 UTC) to the end of today + FUTURE_DAYS - 1. One day narrower
 # on each side than the dates Open-Meteo served (today - 93 to today + 15), because its window moves when it
@@ -79,9 +79,14 @@ def _is_timeout(exc: requests.RequestException) -> bool:
 
 
 def _default_session() -> requests.Session:
-    retry = Retry(total=RETRIES, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504), allowed_methods=["GET"])
+    # 429 is not retried and `Retry-After` is ignored: urllib3 sleeps for it with no upper bound, so a rate limit
+    # (common from shared cloud IPs, as on Render) hung /forecast for minutes; it fails at once with its reason
+    retry = Retry(total=RETRIES, backoff_factor=1, status_forcelist=(500, 502, 503, 504), allowed_methods=["GET"],
+                  respect_retry_after_header=False)
     session = requests.Session()
-    session.mount("https://", HTTPAdapter(max_retries=retry))
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)  # same policy for any URL (tests use a local http server)
     return session
 
 
