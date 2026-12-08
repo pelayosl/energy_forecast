@@ -48,7 +48,9 @@ la demanda eléctrica horaria de España (Energy-Charts) combinada con meteorolo
 
 ### Cómo obtener el CSV
 
-El CSV **no está en este repositorio** (pesa unos 7 MB y se regenera). Se genera con `dsia-dataset`:
+El CSV **no está en este repositorio** (pesa unos 7 MB y se regenera). La forma más rápida es no generarlo: el
+`DATASET_PATH` de `.env.example` apunta a la copia que `dsia-dataset` publica cada día en su release
+`dataset-latest` (la misma que usa el despliegue), así que `cp .env.example .env` basta. Para generarlo en local:
 
 ```bash
 git clone https://github.com/pelayosl/dsia-dataset.git
@@ -201,7 +203,7 @@ El log de la API tiene la causa real en la línea `event=error ... request_id=<e
 ```bash
 python -m venv .venv                   # Python 3.12 (ver .python-version)
 pip install -r requirements-dev.txt    # dependencias + herramientas de test (solo ejecución: requirements.txt)
-cp .env.example .env   # y ajusta DATASET_PATH (ver "Cómo obtener el CSV")
+cp .env.example .env   # todo opcional; valores seguros (IA mock, CSV publicado). Ver "Cómo obtener el CSV"
 ```
 
 ## Cómo ejecutar

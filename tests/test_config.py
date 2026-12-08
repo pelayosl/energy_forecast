@@ -5,17 +5,21 @@ from pydantic import ValidationError
 
 from energy_forecast.config import DEFAULT_NVIDIA_MODEL, PROJECT_DIR, Settings, load_settings
 
-ENV_VARS = [
-    "DATASET_PATH",
-    "DATABASE_URL",
-    "MODEL_PATH",
-    "REPORTS_DIR",
-    "AI_PROVIDER",
-    "NVIDIA_API_KEY",
-    "NVIDIA_MODEL",
-    "LOG_LEVEL",
-    "PIPELINE_TOKEN",
-]
+ENV_VARS = [name.upper() for name in Settings.model_fields]  # every setting, so a new one is cleaned too
+ENV_EXAMPLE = PROJECT_DIR / ".env.example"
+# Read from the process environment by something other than `Settings` (they must still be documented)
+NON_SETTINGS_VARS = {"API_URL"}
+
+
+def env_example_keys() -> set[str]:
+    """Variable names in `.env.example`, active (`KEY=value`) or commented out (`# KEY=value`)."""
+    keys = set()
+    for line in ENV_EXAMPLE.read_text(encoding="utf-8").splitlines():
+        text = line.strip().removeprefix("#").strip()
+        name, sep, _ = text.partition("=")
+        if sep and name.isidentifier() and name.isupper():
+            keys.add(name)
+    return keys
 
 
 @pytest.fixture(autouse=True)
@@ -166,3 +170,24 @@ def test_mock_settings_fixture_points_to_tmp_path(mock_settings, tmp_path):
     assert mock_settings.model_path.is_relative_to(tmp_path)
     assert mock_settings.reports_dir.is_relative_to(tmp_path)
     assert tmp_path.as_posix() in mock_settings.database_url.replace("\\", "/")
+
+
+def test_env_example_lists_every_variable():
+    # Arrange
+    expected = set(ENV_VARS) | NON_SETTINGS_VARS
+
+    # Act
+    missing = expected - env_example_keys()
+
+    # Assert
+    assert not missing, f".env.example does not document: {sorted(missing)}"
+
+
+def test_env_example_is_a_valid_mock_configuration():
+    # Arrange / Act: what a fresh clone gets after `cp .env.example .env`
+    settings = Settings(_env_file=ENV_EXAMPLE)
+
+    # Assert: safe defaults, no secrets needed
+    assert settings.ai_provider == "mock"
+    assert settings.ai_mock_mode == "ok"
+    assert settings.pipeline_token is None

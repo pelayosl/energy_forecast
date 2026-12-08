@@ -373,8 +373,10 @@ ejecuciones antiguas se leen igual (sin explicación ni resumen).
 `DATASET_PATH`, `DATABASE_URL`, `MODEL_PATH`, `REPORTS_DIR`, `AI_PROVIDER` (`mock` por defecto | `nvidia`),
 `AI_MOCK_MODE` (`ok` por defecto | `down` | `timeout`; solo con el mock: provoca los fallos del proveedor sin red),
 `NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`, `PIPELINE_TOKEN` (secreto de `POST /pipeline/run`; vacío = desactivado).
-Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
-configuración es inválida (exit code `2`).
+Plantilla en `.env.example`, que también lista las variables que no lee `Settings`: `API_URL` (el dashboard, solo
+del entorno del proceso, nunca de `.env`), `PORT` (la pone Render), las de los scripts y las de GitHub Actions; un
+test comprueba que están todas las de `Settings` y `API_URL`. Todas son opcionales: sin ninguna, la API y el dashboard arrancan (IA mock).
+Con `AI_PROVIDER=nvidia` y sin clave, la configuración es inválida (exit code `2`).
 
 ---
 

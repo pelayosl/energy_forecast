@@ -277,3 +277,12 @@
 - Verificación: 829 passed; ensayo en un clon limpio con Python 3.12, solo `requirements.txt` y sin `.env`:
   `bootstrap_data` desde la URL del dataset (~20 s), `/health` ok, `POST /forecast` 200, `/pipeline/run` 503 sin token
   y las dos vistas del dashboard sin errores contra esa API (líneas `client=energy-forecast-dashboard` en su log).
+
+### 5.2 — `.env.example` completo
+- Hecho: lista todas las variables agrupadas por quién las lee (API/CLIs, dashboard, Render/scripts, GitHub); faltaba
+  `API_URL`, que el dashboard solo lee del entorno (no de `.env`). `DATASET_PATH` apunta a la release de D2.
+- Tests primero: todo campo de `Settings` y `API_URL` aparece en el fichero (falló por `API_URL`) y el fichero carga
+  como configuración mock válida; `clean_env` sale ahora de `Settings` (no limpiaba `AI_MOCK_MODE`).
+- Review (0): sin hallazgos.
+- Verificación: 831 passed; clon limpio sin `.env` ni variables y sin BD ni modelo: API y dashboard arrancan,
+  `/health` `degraded` explicando qué falta, `/model` 503.
