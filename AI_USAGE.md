@@ -259,3 +259,11 @@
 - Decisiones del usuario: instalar el plugin oficial de Render (v0.2.2, revisado por el partner) para validar
   `render.yaml` y leer los logs de build/deploy; lo instala el usuario (OAuth a su cuenta) y puede revocarlo al acabar.
 - Hecho: el agente solo recomendó y registró la decisión; no tiene la CLI `claude` en el PATH ni puede hacer el OAuth.
+
+### D2 — CSV del dataset publicado en una release de dsia-dataset
+- Hecho: workflow `update-dataset.yml` en dsia-dataset (04:00 UTC + manual): restaura `data/raw/` de la caché de
+  Actions, baja el CSV anterior de la release, `build_dataset --update` y sube CSV + informe a `dataset-latest`; sin commits.
+- Decisiones del usuario: release fija frente a commitear el CSV (D2); el usuario creó la release e hizo commit y push.
+- Error del agente: el `run:` con `": "` era YAML inválido (como en 4.3), se pasó a bloque `|`; el comando de la release
+  se dio con continuaciones `\` de bash y el usuario usa PowerShell (falló sin dejar restos; se repitió en una línea).
+- Verificación: `ingest` desde la URL de la release en una BD temporal: 69 568 filas, 0 rechazadas.
