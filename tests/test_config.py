@@ -191,3 +191,18 @@ def test_env_example_is_a_valid_mock_configuration():
     assert settings.ai_provider == "mock"
     assert settings.ai_mock_mode == "ok"
     assert settings.pipeline_token is None
+
+
+def test_an_invalid_configuration_never_shows_the_secrets_it_received():
+    # Arrange: found in the first Render build, where the error printed the tail of the input dict, i.e. the
+    # generated PIPELINE_TOKEN. The model-level check (nvidia without a key) sees every field, secrets included
+    token = "pipeline-token-that-must-not-leak-0123456789"
+
+    # Act
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None, ai_provider="nvidia", pipeline_token=token)
+
+    # Assert
+    assert "NVIDIA_API_KEY is required" in str(error.value)
+    assert token not in str(error.value)
+    assert token[-12:] not in str(error.value)

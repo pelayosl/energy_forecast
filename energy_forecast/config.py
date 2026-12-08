@@ -19,7 +19,10 @@ class Settings(BaseSettings):
     Secrets (`NVIDIA_API_KEY`) only come from environment or `.env`, never in code.
     """
     model_config = SettingsConfigDict(
-        env_file=PROJECT_DIR / ".env", env_file_encoding="utf-8", frozen=True, extra="ignore"
+        env_file=PROJECT_DIR / ".env", env_file_encoding="utf-8", frozen=True, extra="ignore",
+        # Validation errors would print the raw input (every field, secrets included, before `SecretStr` masks
+        # them) in CLI output, build logs and startup tracebacks; the message alone says what is wrong
+        hide_input_in_errors=True,
     )
 
     dataset_path: str = "data/energy_weather_es_hourly.csv"
