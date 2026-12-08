@@ -15,12 +15,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from energy_forecast.api.schemas import ErrorDetail, ErrorResponse
 from energy_forecast.domain.errors import (
+    DataLoadError,
     ExternalServiceError,
     ExternalTimeoutError,
     ForecastNotFoundError,
     InsufficientHistoryError,
     ModelNotFoundError,
     OriginOutOfRangeError,
+    PipelineAlreadyRunningError,
     SummaryNotStoredError,
     ValidationError,
 )
@@ -61,6 +63,9 @@ DOMAIN_ERRORS: dict[type[Exception], _DomainErrorMapping] = {
     InsufficientHistoryError: _DomainErrorMapping(422, "insufficient_history", None),
     ForecastNotFoundError: _DomainErrorMapping(404, "forecast_not_found", None),
     SummaryNotStoredError: _DomainErrorMapping(409, "summary_not_stored", None),
+    PipelineAlreadyRunningError: _DomainErrorMapping(409, "pipeline_running", None),
+    # The dataset (path or URL) is an upstream of the API: its message may hold paths, so it stays in the log
+    DataLoadError: _DomainErrorMapping(502, "dataset_unavailable", "The dataset could not be read"),
     ModelNotFoundError: _DomainErrorMapping(503, "model_unavailable", "No trained model is available"),
     ExternalServiceError: _DomainErrorMapping(502, "upstream_error", "An external service failed"),
     ExternalTimeoutError: _DomainErrorMapping(504, "upstream_timeout", "An external service did not answer in time"),

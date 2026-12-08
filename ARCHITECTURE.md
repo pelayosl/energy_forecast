@@ -191,6 +191,7 @@ no escriben ni llaman a servicios externos, así que siguen funcionando con Open
 | `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
 | `GET /metrics?days=7` | `LiveMetrics`: error en vivo de las previsiones guardadas frente a la demanda real (ver abajo) | 422 si `days` no es un entero entre 1 y 90 |
 | `GET /pipeline/status?kind&limit=20` | `PipelineStatus`: última ejecución de cada tipo y las últimas ejecuciones (ver abajo) | 422 si `kind` no es `ingest`/`train`/`forecast` o `limit` no está entre 1 y 100 |
+| `POST /pipeline/run` + `Authorization: Bearer <PIPELINE_TOKEN>` | `PipelineRunResponse` (ver abajo) | 401 `unauthorized` · 409 `pipeline_running` · 503 `pipeline_run_disabled` · los errores del paso que falle |
 
 **`/metrics`** ([`services/monitoring.py`](energy_forecast/services/monitoring.py), cálculo puro en
 [`domain/monitoring.py`](energy_forecast/domain/monitoring.py)). Respuesta `{start, end, days, verified_hours,
@@ -223,6 +224,19 @@ puede llevar rutas locales o detalles internos y el endpoint no tiene autenticac
 (`<Tipo>: <mensaje>`) se queda en `pipeline_runs` y en los logs, que citan el mismo `run_id`. Sin ejecuciones responde 200 con `null` y lista vacía. No llama a servicios externos. `POST /explain` **no**
 se registra como ejecución (decisión del usuario en el paso 2.2): `pipeline_runs` es el registro del *pipeline*
 por lotes, y el estado de las llamadas a la IA lo vigila la comprobación `ai_provider` de `/health` (paso 2.3).
+
+**`POST /pipeline/run`** (paso 4.3, decisión D3; `PipelineRunRequest` / `PipelineRunResponse`): la ejecución
+programada que lanza GitHub Actions (`.github/workflows/daily-pipeline.yml` → `scripts/trigger_pipeline.sh`).
+Cuerpo opcional `{"train": "auto" | "always" | "never", "explain": bool}` (campos desconocidos → 422). Llama a
+`PipelineService.run` y **espera a que termine** (segundos; decisión del usuario: síncrono, para que el job de Actions
+salga en rojo si falla): 200 `{ingestion: IngestionReport, trained_model_version: str | null, forecast: Forecast}`
+(`null` = no entrenó). Un paso que falla responde **su error de siempre** (tabla de abajo) y queda en `pipeline_runs`,
+así que la ejecución se ve en `/pipeline/status` y en la vista de operación. **Token**: `PIPELINE_TOKEN` (`SecretStr`),
+comparado en tiempo constante; sin token configurado (o en blanco) el endpoint está desactivado: 503
+`pipeline_run_disabled` (decisión del usuario: seguro por defecto). Ni el token esperado ni el recibido se registran
+nunca (las cabeceras no se registran y `Bearer …` está en la lista de redacción). **Una ejecución a la vez**: un *lock*
+en `PipelineService`, que la API construye una vez por proceso → 409 `pipeline_running`. Cubre un proceso; con varios
+*workers* o un CLI en paralelo no lo haría (en Render se arranca un solo proceso).
 
 **`POST /explain`** (`ExplainRequest` / `ExplainResponse`): `{"origin": datetime | null}` (sin cuerpo = la última
 previsión guardada) → `{origin, explanation, provider, ai_model}`. Explica una previsión **ya guardada** (nunca
@@ -267,7 +281,9 @@ cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorRes
 | `ExternalTimeoutError` (subclase de la anterior): Open-Meteo o NVIDIA sin respuesta a tiempo | 504 | `upstream_timeout` | Texto fijo |
 | `ForecastNotFoundError`: no hay previsión guardada (para ese origen o ninguna) | 404 | `forecast_not_found` | Mensaje de la excepción |
 | `SummaryNotStoredError`: la previsión se guardó sin resumen | 409 | `summary_not_stored` | Mensaje de la excepción |
-| `AppError` de la propia API (404, 401, 409…) | el suyo | el suyo | el suyo |
+| `PipelineAlreadyRunningError`: ya hay una ejecución del pipeline en curso | 409 | `pipeline_running` | Mensaje de la excepción |
+| `DataLoadError`: el dataset (ruta o URL) no se pudo leer (`/pipeline/run`) | 502 | `dataset_unavailable` | Texto fijo (el mensaje puede llevar rutas) |
+| `AppError` de la propia API: token (401 `unauthorized`, 503 `pipeline_run_disabled`) | el suyo | el suyo | el suyo |
 | Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
 | Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
 
@@ -342,7 +358,8 @@ ejecuciones antiguas se leen igual (sin explicación ni resumen).
 
 `DATASET_PATH`, `DATABASE_URL`, `MODEL_PATH`, `REPORTS_DIR`, `AI_PROVIDER` (`mock` por defecto | `nvidia`),
 `AI_MOCK_MODE` (`ok` por defecto | `down` | `timeout`; solo con el mock: provoca los fallos del proveedor sin red),
-`NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`. Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
+`NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`, `PIPELINE_TOKEN` (secreto de `POST /pipeline/run`; vacío = desactivado).
+Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
 configuración es inválida (exit code `2`).
 
 ---
