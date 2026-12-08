@@ -286,3 +286,15 @@
 - Review (0): sin hallazgos.
 - Verificación: 831 passed; clon limpio sin `.env` ni variables y sin BD ni modelo: API y dashboard arrancan,
   `/health` `degraded` explicando qué falta, `/model` 503.
+
+### 5.3 — Smoke test del despliegue
+- Hecho: `scripts/smoke_test.py` (solo stdlib): espera a `/health`, `model` + `database` en `ok`, contrato de
+  `POST /forecast`, `/metrics`; `request_id` en cada línea, exit 0/1/2. Workflow manual `smoke.yml` contra `PROD_URL`.
+- Decisiones del usuario: Python en vez de bash (el plan decía `.sh`); `POST /forecast` en vez de `GET /forecast/latest`;
+  solo `model` y `database` hacen fallar, el resto avisa.
+- Review (9): 8 corregidos (redirección `http`→`https` convertía el POST en GET, `IncompleteRead` no capturado,
+  espera de 90 s frente a ~5 min de `trigger_pipeline.sh`, espera más allá del plazo, input sin tipo, sin `concurrency`
+  con el pipeline diario, `true` aceptado como MAE, inglés en ARCHITECTURE). Rechazado: mover fixtures compartidas de
+  los tests (los del dashboard ya las importan así; refactor aparte).
+- Verificación: 851 passed (20 nuevos, primero en rojo); ejecución real contra la API del clon limpio: `Smoke OK` con
+  un reintento real al arrancar, `FAIL wake` con la API parada, exit 2 con una URL sin esquema. El run en Actions, en 5.4.

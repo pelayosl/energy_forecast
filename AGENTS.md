@@ -25,6 +25,7 @@ python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log  
 python -m streamlit run dashboard/app.py    # dashboard on :8501 (API_URL, default the local API); `-m` puts the root on sys.path
 # Production (Render): the same commands plus `--host 0.0.0.0 --port $PORT` (API) and
 # `--server.port $PORT --server.address 0.0.0.0` (dashboard); no other difference
+python scripts/smoke_test.py http://localhost:8000   # smoke test of a running API (stdlib only; exit 0 = usable)
 ```
 
 Tests need no keys or network: `AI_PROVIDER=mock` is the default and external clients have fakes in `tests/fakes.py`.

@@ -397,6 +397,6 @@ energy_forecast/       # raíz del repositorio
                        # api_client.py (HTTP), shaping.py, ops.py y charts.py (lógica pura, con tests), state.py (caché)
   models/              # model.joblib (no versionado)
   reports/             # metrics.json, forecast_<origen>.json
-  scripts/             # run_pipeline.sh (cron)
+  scripts/             # run_pipeline.sh (cron), trigger_pipeline.sh (Actions), smoke_test.py (comprobación del despliegue)
   tests/               # domain/ services/ infrastructure/ cli/ + fakes.py, conftest.py, test_integration.py
 ```

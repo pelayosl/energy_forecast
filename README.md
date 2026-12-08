@@ -259,6 +259,27 @@ Ensayo hecho (2026-12-08) en un clon limpio con Python 3.12 y solo `requirements
 del dataset (~20 s, 69 568 filas, HGB con MAE de test 635 MW), los dos comandos con `PORT` exportado, `/health` en
 `ok`, `POST /forecast` 200 y las dos vistas del dashboard cargadas contra esa API.
 
+**Smoke test.** [`scripts/smoke_test.py`](scripts/smoke_test.py) dice si un despliegue es usable (solo biblioteca
+estándar: no hace falta instalar el proyecto). Espera a que `/health` responda (hasta 5 min, como `trigger_pipeline.sh`: una
+instancia gratuita de Render tarda en despertar), exige que los checks `model` y `database` estén en `ok` (los demás `degraded` salen
+como aviso), pide un `POST /forecast` y comprueba su contrato (24 horas consecutivas desde `origin` + 1 h) y lee
+`/metrics`. Cada línea lleva el `request_id` de la llamada para buscarla en el log de la API. Exit code `0` = usable,
+`1` = algún check falla, `2` = uso incorrecto. Una redirección (p. ej. `http://` → `https://`) no se
+sigue: se informa con su destino, para usar esa URL. En Actions, el workflow manual `smoke` lo lanza contra la variable
+`PROD_URL`.
+
+```text
+$ python scripts/smoke_test.py http://127.0.0.1:10000
+PASS wake: /health answered after 1 attempt(s), 0 s
+PASS health: status ok, version 0.1.0 (request_id 99a2f7fcb7644377b9f33a5ef74b6cc4)
+PASS forecast: 24 h from 2026-12-08T15:00:00Z, model hgb-20261208T213905Z, provider mock (request_id 69eb3430...)
+PASS metrics: 0 verified hours in 7 days, test MAE 635 MW, drift None (request_id ec35446e...)
+Smoke OK
+```
+
+El `POST /forecast` guarda una previsión (la que necesita un despliegue recién hecho) y, con `AI_PROVIDER=nvidia`,
+hace una llamada de pago a la IA.
+
 El dashboard solo habla HTTP con la API de `API_URL` (por defecto `http://localhost:8000`); ver
 [`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (previsión de 24 h, picos, comparación con
 la semana anterior, explicación IA e histórico) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del

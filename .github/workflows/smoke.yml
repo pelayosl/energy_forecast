@@ -1,0 +1,41 @@
+name: smoke
+
+# Smoke test of the deployed API (step 5.3): health (model + database), POST /forecast contract, /metrics.
+# Run it by hand after a deploy or a rollback (Actions → smoke → Run workflow). It stores one forecast and, with
+# AI_PROVIDER=nvidia on the API, makes one paid AI call.
+#
+# Setup: repository variable PROD_URL = base URL of the deployed API (the same one daily-pipeline.yml uses).
+# Until it is set (before the deploy, phase 5) the job is skipped.
+
+on:
+  workflow_dispatch:
+    inputs:
+      wake_timeout:
+        description: "Seconds to wait for a sleeping instance to answer /health (at most 600)"
+        type: number
+        default: 300
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-pipeline   # shared with daily-pipeline.yml: both write a forecast, so they queue, never overlap
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Smoke test of PROD_URL
+    if: ${{ vars.PROD_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15   # above wake (≤ 600 s) + forecast (≤ 2 min) + metrics, so the script always reports
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"   # standard library only: no pip install
+      - name: Smoke test
+        # Values go through `env`, never `${{ }}` inside the script: no shell injection from an input
+        env:
+          PROD_URL: ${{ vars.PROD_URL }}
+          WAKE_TIMEOUT: ${{ inputs.wake_timeout }}
+        run: python scripts/smoke_test.py "$PROD_URL" --wake-timeout "$WAKE_TIMEOUT"
