@@ -15,6 +15,7 @@ from tests.fakes import (
     InMemoryObservationRepository,
     InMemoryPipelineRunRepository,
     InMemoryPredictionRepository,
+    InMemoryRejectedObservationRepository,
 )
 from tests.services.test_monitoring import LAST_OBSERVATION, forecast_off_by
 
@@ -82,7 +83,9 @@ def ai_status(clock) -> AIStatusRecorder:
 def make_service(observations, store, runs, ai_status, clock, provider: str = "mock", predictions=None,
                  monitoring=None) -> HealthService:
     if monitoring is None:
-        monitoring = MonitoringService(observations, predictions or InMemoryPredictionRepository(), store, runs)
+        monitoring = MonitoringService(
+            observations, predictions or InMemoryPredictionRepository(), store, runs, InMemoryRejectedObservationRepository()
+        )
     return HealthService(observations, store, runs, ai_status, ai_provider=provider, monitoring=monitoring,
                          clock=clock)
 

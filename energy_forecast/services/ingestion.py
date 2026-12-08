@@ -1,38 +1,49 @@
-"""Use case: load the dsia-dataset CSV, validate it and store it in the database."""
+"""Use case: load the dsia-dataset CSV, validate it, store it in the database and quarantine the rejected rows."""
 
 from energy_forecast.domain.models import IngestionReport
 from energy_forecast.domain.validator import REJECTION_REASON_COLUMN, validate_observations
 from energy_forecast.infrastructure.dataset_source import DatasetSource
-from energy_forecast.infrastructure.repositories import ObservationRepository, PipelineRunRepository
+from energy_forecast.infrastructure.repositories import (
+    ObservationRepository,
+    PipelineRunRepository,
+    RejectedObservationRepository,
+)
 from energy_forecast.logging_config import get_logger
 
 logger = get_logger("ingestion")
 
 
 class IngestionService:
-    """Orchestrates `DatasetSource.read` → `validate_observations` → `ObservationRepository.upsert`."""
+    """Orchestrates `DatasetSource.read` → `validate_observations` → `RejectedObservationRepository.save`
+    (quarantine) → `ObservationRepository.upsert`."""
 
     def __init__(
         self,
         source: DatasetSource,
         observations: ObservationRepository,
         runs: PipelineRunRepository,
+        rejected: RejectedObservationRepository,
     ) -> None:
         self._source = source
         self._observations = observations
         self._runs = runs
+        self._rejected = rejected
 
     def run(self) -> IngestionReport:
         """Runs the whole ingestion and returns its report.
 
-        The run is recorded in `pipeline_runs`. On any error the run is marked as `error` and the exception
-        is re-raised, so the caller (CLI or API) decides the exit code / HTTP status.
+        The run is recorded in `pipeline_runs` and its rejected rows are quarantined under its `run_id`, before the
+        valid ones are written: if the quarantine cannot be saved, no observation changes. Re-ingesting is the way to
+        reprocess (the upsert is idempotent; rows still wrong upstream are quarantined again under the new run).
+        On any error the run is marked as `error` and the exception is re-raised, so the caller (CLI or API) decides
+        the exit code / HTTP status.
         """
         run_id = self._runs.start("ingest")
         logger.info("Ingestion started (run %s)", run_id)
         try:
             raw = self._source.read()
             observations, rejected = validate_observations(raw)
+            self._rejected.save(run_id, rejected)
             written = self._observations.upsert(observations)
         except Exception as exc:
             self._runs.finish(run_id, "error", error=f"{type(exc).__name__}: {exc}")

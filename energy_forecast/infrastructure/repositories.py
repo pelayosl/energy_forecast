@@ -1,7 +1,9 @@
-"""Own persistence repositories: observations, predictions and pipeline runs."""
+"""Own persistence repositories: observations, predictions, pipeline runs and the quarantine of rejected rows."""
 
+import json
+import math
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, get_args
@@ -21,7 +23,15 @@ from energy_forecast.domain.schema import (
     TIME_COLUMN,
     WEATHER_COLUMNS,
 )
-from energy_forecast.infrastructure.db import forecast_summaries, forecasts, observations, pipeline_runs, predictions
+from energy_forecast.domain.validator import REJECTION_REASON_COLUMN
+from energy_forecast.infrastructure.db import (
+    forecast_summaries,
+    forecasts,
+    observations,
+    pipeline_runs,
+    predictions,
+    rejected_observations,
+)
 from energy_forecast.logging_config import get_logger
 
 logger = get_logger("repositories")
@@ -90,6 +100,53 @@ class PipelineRunRepository(Protocol):
     def recent(self, kind: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
         """The latest `limit` runs (of `kind`, if given), newest `started_at` first (runs with the same `started_at`
         in no particular order), as `get` returns them. `ValueError` for an unknown `kind` or `limit` < 1."""
+
+
+class RejectedObservationRepository(Protocol):
+    """Quarantine of the rows an ingestion rejected (step 4.4). Append-only: one set of rows per ingest run."""
+    def save(self, run_id: str, rejected: pd.DataFrame) -> int:
+        """Stores the `rejected` frame of `validate_observations` under `run_id`; returns the rows written.
+        `KeyError` if it has no `rejection_reason` column."""
+
+    def for_run(self, run_id: str) -> list[dict[str, Any]]:
+        """The quarantined rows of a run by `row_index`: `{"row_index", "rejection_reason", "raw"}`, where `raw` is
+        the original row (column → value as the source read it, `None` for a missing one, `"inf"` for infinity)."""
+
+    def count_by_run(self, run_ids: Sequence[str]) -> dict[str, int]:
+        """Quarantined rows of each given run (0 if it has none)."""
+
+
+def _raw_value(value: Any) -> Any:
+    """A source value → JSON without losing it: missing → `null`, ±inf → `"inf"` / `"-inf"` (JSON has no infinity),
+    timestamps → ISO 8601 text, numpy scalars → Python numbers (floats keep every digit)."""
+    if pd.api.types.is_scalar(value) and pd.isna(value):
+        return None
+    if hasattr(value, "item"):  # numpy scalar
+        value = value.item()
+    if isinstance(value, float) and math.isinf(value):
+        return str(value)
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+def rejected_records(rejected: pd.DataFrame) -> list[dict[str, Any]]:
+    """`rejected` frame → `{"row_index", "rejection_reason", "raw"}` records, `raw` as JSON text. Shared with the
+    in-memory fake, so both store exactly the same thing.
+
+    `row_index` is the frame index: `validate_observations` sets it to the row's 0-based position in the source.
+    `raw` holds every source column except the reason, with the values as the source read them (for a CSV, after
+    pandas inferred the column types).
+    """
+    columns = [column for column in rejected.columns if column != REJECTION_REASON_COLUMN]
+    return [
+        {
+            "row_index": int(index),
+            "rejection_reason": str(row[REJECTION_REASON_COLUMN]),
+            "raw": json.dumps({str(column): _raw_value(row[column]) for column in columns}, default=str),
+        }
+        for index, row in rejected.iterrows()
+    ]
 
 
 def _to_db_time(value: datetime) -> datetime:
@@ -366,3 +423,42 @@ class SqlPipelineRunRepository:
         run["started_at"] = _from_db_time(run["started_at"])
         run["finished_at"] = _from_db_time(run["finished_at"])
         return run
+
+
+class SqlRejectedObservationRepository:
+    """`RejectedObservationRepository` over SQL."""
+
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def save(self, run_id: str, rejected: pd.DataFrame) -> int:
+        records = [{"run_id": run_id, **record} for record in rejected_records(rejected)]
+        if not records:
+            return 0
+        with self._engine.begin() as connection:
+            connection.execute(rejected_observations.insert(), records)
+        return len(records)
+
+    def for_run(self, run_id: str) -> list[dict[str, Any]]:
+        table = rejected_observations
+        statement = (
+            select(table.c.row_index, table.c.rejection_reason, table.c.raw)
+            .where(table.c.run_id == run_id)
+            .order_by(table.c.row_index, table.c.id)
+        )
+        with self._engine.connect() as connection:
+            rows = connection.execute(statement).mappings().all()
+        return [{**row, "raw": json.loads(row["raw"])} for row in rows]
+
+    def count_by_run(self, run_ids: Sequence[str]) -> dict[str, int]:
+        if not run_ids:
+            return {}
+        table = rejected_observations
+        statement = (
+            select(table.c.run_id, func.count())
+            .where(table.c.run_id.in_(list(run_ids)))
+            .group_by(table.c.run_id)
+        )
+        with self._engine.connect() as connection:
+            found = {run_id: count for run_id, count in connection.execute(statement)}
+        return {run_id: found.get(run_id, 0) for run_id in run_ids}

@@ -98,8 +98,18 @@ CLI ingest
   └─► IngestionService.run()
         ├─► DatasetSource.read()                    lee el CSV de dsia-dataset
         ├─► validate(df)                            contrato de entrada (§4.1)
+        ├─► RejectedObservationRepository.save()    cuarentena: filas rechazadas → rejected_observations
         └─► ObservationRepository.upsert(df)        escribe en observations (idempotente)
 ```
+
+**Cuarentena** (paso 4.4): las filas que la validación rechaza (`time_utc` inválido o repetido, indicador que no es
+0/1) se guardan tal como llegaron, con su `rejection_reason` y el `run_id` de la ingesta, **antes** de escribir las
+válidas: si la cuarentena no se puede guardar, la ingesta falla sin cambiar `observations`. Los valores fuera de rango
+no se rechazan (la fila se queda con `NULL`, §4.1). **Reprocesar = volver a ingerir**: se corrige el CSV en
+dsia-dataset y se lanza otra ingesta; el *upsert* es idempotente y las filas que sigan mal vuelven a la cuarentena con
+el nuevo `run_id`. La tabla solo crece (decisión del usuario): cada ingesta conserva sus filas rechazadas, también
+una que falle después de validar (esas filas sí las rechazó; `rows_rejected` lo refleja). Con el CSV
+real no se rechaza ninguna fila (69 198 de 69 198 válidas).
 
 ### Entrenamiento
 
@@ -215,7 +225,9 @@ finito ≥ 0 se trata como desconocido (`null`). El MAE en vivo suele ser algo m
 tiempo **previsto** y no el observado (primera medida local: 740 MW frente a 640 MW, ratio 1,16, con 72 horas).
 
 **`/pipeline/status`** (`MonitoringService.pipeline_status`, lee `pipeline_runs`). Respuesta `{last: {ingest, train,
-forecast}, runs: [PipelineRun]}` con `PipelineRun = {run_id, kind, status, started_at, finished_at, rows, error}`.
+forecast}, runs: [PipelineRun]}` con `PipelineRun = {run_id, kind, status, started_at, finished_at, rows,
+rows_rejected, error}`; `rows_rejected` son las filas que esa ingesta mandó a la cuarentena (de
+`rejected_observations`; 0 en entrenamientos, previsiones e ingestas anteriores al paso 4.4).
 `last` tiene la ejecución más reciente de cada tipo, sea cual sea su estado (`null` si nunca se ejecutó) y no le
 afecta el filtro `kind`; `runs` son las `limit` más recientes (del tipo `kind`, si se da), de la más nueva a la más
 antigua por `started_at` (los empates, sin orden). Una ejecución en curso sale con `status: running` y
@@ -348,9 +360,10 @@ infraestructura.
 | `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción); `/explain` sustituye la explicación | `/forecast/latest` |
 | `forecast_summaries` | `run_id` (PK), `summary` (JSON de `ForecastSummary`, horas locales con su desfase) | Previsión (siempre, también con `explain=false`) | `/explain` |
 | `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Ingesta, entrenamiento y previsión (CLIs y `POST /forecast`); `/explain` no | `/pipeline/status` |
+| `rejected_observations` | `id` (PK), `run_id` (índice; el de la ingesta), `row_index` (posición de la fila en el origen, desde 0 y sin la cabecera), `rejection_reason`, `raw` (la fila original en JSON, con los valores tal como los leyó pandas) | Ingesta (solo añade) | `/pipeline/status` (recuento por ejecución) |
 
 Cada previsión **añade** filas: nada se sobrescribe, porque la monitorización compara después cada predicción con
-la demanda real. `forecasts` y `forecast_summaries` llegaron en el P. III: `init_schema` crea las tablas que falten
+la demanda real. `forecasts`, `forecast_summaries` y `rejected_observations` llegaron en el P. III: `init_schema` crea las tablas que falten
 (no añade columnas, por eso el resumen va en su propia tabla), así que una BD anterior las recibe sin migración y sus
 ejecuciones antiguas se leen igual (sin explicación ni resumen).
 

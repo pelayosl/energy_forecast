@@ -19,6 +19,7 @@ from tests.fakes import (
     InMemoryObservationRepository,
     InMemoryPipelineRunRepository,
     InMemoryPredictionRepository,
+    InMemoryRejectedObservationRepository,
 )
 
 pytestmark = pytest.mark.usefixtures("restore_root_logger")
@@ -47,7 +48,7 @@ def client(validated_observations, predictions, small_trained_model) -> TestClie
     store = FakeModelStore(StoredModel(model=small_trained_model, version="hgb-test-v1", metrics=SAVED_METRICS))
     app = create_app(Settings(_env_file=None))
     app.dependency_overrides[get_monitoring_service] = lambda: MonitoringService(
-        observations, predictions, store, InMemoryPipelineRunRepository()
+        observations, predictions, store, InMemoryPipelineRunRepository(), InMemoryRejectedObservationRepository()
     )
     return TestClient(app)
 

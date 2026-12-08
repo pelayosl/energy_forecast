@@ -18,6 +18,7 @@ PREDICTIONS_TABLE = "predictions"
 PIPELINE_RUNS_TABLE = "pipeline_runs"
 FORECASTS_TABLE = "forecasts"
 FORECAST_SUMMARIES_TABLE = "forecast_summaries"
+REJECTED_OBSERVATIONS_TABLE = "rejected_observations"
 
 metadata = MetaData()
 
@@ -66,6 +67,18 @@ forecast_summaries = Table(
     metadata,
     Column("run_id", String(32), primary_key=True),
     Column("summary", Text, nullable=False),
+)
+
+# Quarantine (step 4.4): the rows an ingestion rejected, as they came from the source. Append-only: each ingest
+# re-reads the whole CSV, so a row still wrong upstream is quarantined again under the new `run_id`.
+rejected_observations = Table(
+    REJECTED_OBSERVATIONS_TABLE,
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("run_id", String(32), nullable=False, index=True),  # the ingest run of `pipeline_runs`
+    Column("row_index", Integer, nullable=False),  # 0-based position of the row in the source (header excluded)
+    Column("rejection_reason", String(32), nullable=False),
+    Column("raw", Text, nullable=False),  # the original row as JSON: its values may not fit typed columns
 )
 
 pipeline_runs = Table(

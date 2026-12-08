@@ -217,7 +217,7 @@ python -m energy_forecast.cli.forecast         # últimas 336 h + meteo prevista
 dos pasos por separado:
 
 ```bash
-python -m energy_forecast.cli.ingest     # CSV → validación → tabla observations (idempotente)
+python -m energy_forecast.cli.ingest     # CSV → validación → observations (idempotente); rechazadas → rejected_observations
 python -m energy_forecast.cli.train      # BD → 3 modelos → models/model.joblib + reports/metrics.json
 ```
 
@@ -230,7 +230,9 @@ python -m energy_forecast.cli.train      # BD → 3 modelos → models/model.job
 | `pipeline` | `--train auto\|always\|never`, `--no-explain` (ver "Automatización") | `0` ok · el código del primer paso que falle |
 
 Todos aceptan `--log-file RUTA` (copia del log en un fichero) y `-v` (nivel `DEBUG`). Cada ejecución queda registrada
-en la tabla `pipeline_runs` (tipo, estado, filas y error).
+en la tabla `pipeline_runs` (tipo, estado, filas y error). Las filas que la ingesta rechaza quedan en cuarentena en
+`rejected_observations` (fila original, motivo y `run_id`) y su número sale en `/pipeline/status` (`rows_rejected`);
+para reprocesarlas se corrige el CSV y se vuelve a ingerir.
 
 `forecast` necesita que el origen esté dentro del rango que sirve Open-Meteo (unos 3 meses hacia atrás y 15 días hacia
 delante). Para predecir "mañana" basta con actualizar los datos (`build_dataset --update` en `dsia-dataset` +

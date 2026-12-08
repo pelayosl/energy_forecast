@@ -16,6 +16,7 @@ from tests.fakes import (
     InMemoryObservationRepository,
     InMemoryPipelineRunRepository,
     InMemoryPredictionRepository,
+    InMemoryRejectedObservationRepository,
     TickingClock,
 )
 
@@ -56,8 +57,13 @@ def runs() -> InMemoryPipelineRunRepository:
 
 
 @pytest.fixture
-def service(observations, predictions, store, runs) -> MonitoringService:
-    return MonitoringService(observations, predictions, store, runs)
+def rejected() -> InMemoryRejectedObservationRepository:
+    return InMemoryRejectedObservationRepository()
+
+
+@pytest.fixture
+def service(observations, predictions, store, runs, rejected) -> MonitoringService:
+    return MonitoringService(observations, predictions, store, runs, rejected)
 
 
 def forecast_off_by(real, origin: datetime, error_mw: float, version: str = "hgb-test-v1") -> Forecast:
@@ -94,7 +100,8 @@ def test_drift_ignores_the_hours_of_a_previous_model(observations, predictions, 
     predictions.save(forecast_off_by(real, LAST_OBSERVATION - timedelta(hours=HORIZON_HOURS), 100.0, "hgb-old"))
     retrained = FakeModelStore(StoredModel(model=small_trained_model, version="hgb-new", metrics=SAVED_METRICS))
 
-    result = MonitoringService(observations, predictions, retrained, InMemoryPipelineRunRepository()).error_metrics()
+    result = MonitoringService(observations, predictions, retrained, InMemoryPipelineRunRepository(),
+                               InMemoryRejectedObservationRepository()).error_metrics()
 
     assert result.mae_ratio == pytest.approx(2.0)  # the window still shows the old model's error
     assert (result.current_model_verified_hours, result.drift) == (0, None)
@@ -150,14 +157,16 @@ def test_a_rerun_counts_once_with_its_latest_values(service, predictions, real):
 def test_without_a_model_live_metrics_still_work(observations, predictions, real):
     predictions.save(forecast_off_by(real, LAST_OBSERVATION - timedelta(hours=HORIZON_HOURS), 100.0))
 
-    result = MonitoringService(observations, predictions, FakeModelStore(), InMemoryPipelineRunRepository()).error_metrics()
+    result = MonitoringService(observations, predictions, FakeModelStore(), InMemoryPipelineRunRepository(),
+                               InMemoryRejectedObservationRepository()).error_metrics()
 
     assert result.metrics.mae == pytest.approx(100.0)
     assert result.test_mae_mw is None and result.mae_ratio is None
 
 
 def test_without_observations_nothing_is_verified(predictions, store):
-    result = MonitoringService(InMemoryObservationRepository(), predictions, store, InMemoryPipelineRunRepository()).error_metrics()
+    result = MonitoringService(InMemoryObservationRepository(), predictions, store, InMemoryPipelineRunRepository(),
+                               InMemoryRejectedObservationRepository()).error_metrics()
 
     assert result.verified_hours == 0
     assert result.end.tzinfo is not None and result.end <= datetime.now(timezone.utc)
@@ -240,3 +249,18 @@ def test_pipeline_status_limit_outside_the_allowed_range_is_rejected(service, li
 def test_pipeline_status_unknown_kind_is_rejected(service):
     with pytest.raises(ValidationError, match="kind"):
         service.pipeline_status(kind="explain")
+
+
+def test_pipeline_status_counts_the_rejected_rows_of_each_ingest(service, runs, rejected, invalid_observations):
+    quarantined = validate_observations(invalid_observations)[1]
+    older_ingest = finished_run(runs, "ingest")
+    rejected.save(older_ingest, quarantined)
+    clean_ingest = finished_run(runs, "ingest")
+    train = finished_run(runs, "train")
+
+    status = service.pipeline_status()
+
+    counts = {run.run_id: run.rows_rejected for run in status.runs}
+    assert counts == {older_ingest: 3, clean_ingest: 0, train: 0}
+    assert status.last["ingest"].rows_rejected == 0  # the latest ingest was clean
+    assert status.last["train"].rows_rejected == 0

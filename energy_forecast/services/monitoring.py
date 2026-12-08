@@ -16,6 +16,7 @@ from energy_forecast.infrastructure.repositories import (
     ObservationRepository,
     PipelineRunRepository,
     PredictionRepository,
+    RejectedObservationRepository,
 )
 
 DEFAULT_DAYS = 7
@@ -35,9 +36,10 @@ def public_error(error: str) -> str:
     return match.group(1) if match else "error"
 
 
-def _public_run(run: dict[str, Any]) -> PipelineRun:
+def _public_run(run: dict[str, Any], rows_rejected: int) -> PipelineRun:
     """The run as the API shows it: `error` keeps only the exception type."""
-    return PipelineRun(**{**run, "error": None if run["error"] is None else public_error(run["error"])})
+    error = None if run["error"] is None else public_error(run["error"])
+    return PipelineRun(**{**run, "error": error, "rows_rejected": rows_rejected})
 
 
 def _now_on_the_hour() -> datetime:
@@ -54,11 +56,13 @@ class MonitoringService:
         predictions: PredictionRepository,
         model_store: ModelStore,
         runs: PipelineRunRepository,
+        rejected: RejectedObservationRepository,
     ) -> None:
         self._observations = observations
         self._predictions = predictions
         self._model_store = model_store
         self._runs = runs
+        self._rejected = rejected
 
     def error_metrics(self, days: int = DEFAULT_DAYS) -> LiveMetrics:
         """Error over the last `days` whole days (`days` × 24 hours) up to the last hour with known demand: later
@@ -86,10 +90,20 @@ class MonitoringService:
             raise ValidationError(f"kind must be one of {', '.join(RUN_KINDS)}, got '{kind}'")
         if not 1 <= limit <= MAX_RUNS:
             raise ValidationError(f"limit must be between 1 and {MAX_RUNS}, got {limit}")
-        last = {run_kind: self._runs.recent(run_kind, limit=1) for run_kind in RUN_KINDS}
+        last = {run_kind: found[0] if (found := self._runs.recent(run_kind, limit=1)) else None
+                for run_kind in RUN_KINDS}
+        runs = self._runs.recent(kind, limit=limit)
+        ingest_ids = list(dict.fromkeys(
+            run["run_id"] for run in [*runs, *last.values()] if run is not None and run["kind"] == "ingest"
+        ))
+        rejected = self._rejected.count_by_run(ingest_ids)  # one query for every ingest shown
+
+        def public(run: dict[str, Any]) -> PipelineRun:
+            return _public_run(run, rejected.get(run["run_id"], 0))
+
         return PipelineStatus(
-            last={run_kind: _public_run(found[0]) if found else None for run_kind, found in last.items()},
-            runs=tuple(_public_run(run) for run in self._runs.recent(kind, limit=limit)),
+            last={run_kind: None if run is None else public(run) for run_kind, run in last.items()},
+            runs=tuple(public(run) for run in runs),
         )
 
     def _current_model(self) -> tuple[str | None, float | None]:

@@ -17,6 +17,7 @@ from energy_forecast.infrastructure.repositories import (
     SqlObservationRepository,
     SqlPipelineRunRepository,
     SqlPredictionRepository,
+    SqlRejectedObservationRepository,
 )
 from energy_forecast.infrastructure.weather_client import OpenMeteoForecastClient
 from energy_forecast.logging_config import get_logger
@@ -41,12 +42,13 @@ def _database(settings: Settings) -> Engine:
 
 
 def build_ingestion_service(settings: Settings) -> IngestionService:
-    """`CsvDatasetSource(settings.dataset_path)` + SQL repositories."""
+    """`CsvDatasetSource(settings.dataset_path)` + SQL repositories (with the quarantine of rejected rows)."""
     engine = _database(settings)
     return IngestionService(
         source=CsvDatasetSource(settings.dataset_path),
         observations=SqlObservationRepository(engine),
         runs=SqlPipelineRunRepository(engine),
+        rejected=SqlRejectedObservationRepository(engine),
     )
 
 
@@ -91,7 +93,9 @@ def build_pipeline_service(settings: Settings, ai_status: AIStatusRecorder | Non
     runs = SqlPipelineRunRepository(engine)
     model_store = _model_store(settings)
     return PipelineService(
-        ingestion=IngestionService(CsvDatasetSource(settings.dataset_path), observations, runs),
+        ingestion=IngestionService(
+            CsvDatasetSource(settings.dataset_path), observations, runs, SqlRejectedObservationRepository(engine)
+        ),
         training=TrainingService(observations, model_store, runs),
         forecasting=ForecastService(
             observations=observations,
@@ -123,6 +127,7 @@ def build_monitoring_service(settings: Settings) -> MonitoringService:
         predictions=SqlPredictionRepository(engine),
         model_store=_model_store(settings),
         runs=SqlPipelineRunRepository(engine),
+        rejected=SqlRejectedObservationRepository(engine),
     )
 
 
@@ -156,9 +161,10 @@ def build_health_service(settings: Settings, ai_status: AIStatusRecorder) -> Hea
         observations: Any = SqlObservationRepository(engine)
         predictions: Any = SqlPredictionRepository(engine)
         runs: Any = SqlPipelineRunRepository(engine)
+        rejected: Any = SqlRejectedObservationRepository(engine)
     except Exception as exc:
         logger.exception("Database engine for /health could not be created")
-        observations = predictions = runs = _Unavailable(exc)
+        observations = predictions = runs = rejected = _Unavailable(exc)
     model_store = _model_store(settings)
     return HealthService(
         observations=observations,
@@ -166,5 +172,5 @@ def build_health_service(settings: Settings, ai_status: AIStatusRecorder) -> Hea
         runs=runs,
         ai_status=ai_status,
         ai_provider=settings.ai_provider,
-        monitoring=MonitoringService(observations, predictions, model_store, runs),  # the drift check
+        monitoring=MonitoringService(observations, predictions, model_store, runs, rejected),  # the drift check
     )

@@ -28,6 +28,7 @@ from tests.fakes import (
     InMemoryObservationRepository,
     InMemoryPipelineRunRepository,
     InMemoryPredictionRepository,
+    InMemoryRejectedObservationRepository,
 )
 
 
@@ -37,7 +38,7 @@ def build_app(observations, store, weather, ai_client=None):
     # Wrapped as in `bootstrap`, so `/health` sees the outcome of each AI call
     ai_client = RecordingAIClient(ai_client or FakeAIClient("Explained."), ai_status)
     forecast = ForecastService(observations, weather, store, predictions, runs, ai_client=ai_client)
-    monitoring = MonitoringService(observations, predictions, store, runs)
+    monitoring = MonitoringService(observations, predictions, store, runs, InMemoryRejectedObservationRepository())
     app = create_app(Settings(_env_file=None))
     app.dependency_overrides[get_forecast_service] = lambda: forecast
     app.dependency_overrides[get_query_service] = lambda: ForecastQueryService(observations, predictions, store)

@@ -26,6 +26,7 @@ from tests.fakes import (
     InMemoryObservationRepository,
     InMemoryPipelineRunRepository,
     InMemoryPredictionRepository,
+    InMemoryRejectedObservationRepository,
     TickingClock,
 )
 
@@ -48,7 +49,7 @@ def pipeline_service(hourly_observations, weather_forecast_24h, small_trained_mo
     observations, predictions = InMemoryObservationRepository(), InMemoryPredictionRepository()
     store = FakeModelStore(StoredModel(model=small_trained_model, version=MODEL_VERSION, metrics={}))
     return PipelineService(
-        ingestion=IngestionService(FakeDatasetSource(hourly_observations), observations, runs),
+        ingestion=IngestionService(FakeDatasetSource(hourly_observations), observations, runs, InMemoryRejectedObservationRepository()),
         training=TrainingService(observations, store, runs),
         forecasting=ForecastService(
             observations, FakeWeatherForecastClient(weather_forecast_24h), store, predictions, runs
@@ -60,7 +61,9 @@ def pipeline_service(hourly_observations, weather_forecast_24h, small_trained_mo
 def make_client(pipeline_service, runs, token: str | None = TEST_TOKEN) -> TestClient:
     app = create_app(Settings(_env_file=None, pipeline_token=token))
     app.dependency_overrides[get_pipeline_service] = lambda: pipeline_service
-    monitoring = MonitoringService(InMemoryObservationRepository(), InMemoryPredictionRepository(), FakeModelStore(), runs)
+    monitoring = MonitoringService(
+        InMemoryObservationRepository(), InMemoryPredictionRepository(), FakeModelStore(), runs, InMemoryRejectedObservationRepository()
+    )
     app.dependency_overrides[get_monitoring_service] = lambda: monitoring
     return TestClient(app)
 

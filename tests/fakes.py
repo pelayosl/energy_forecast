@@ -4,7 +4,8 @@ They must behave like the real implementations: `tests/infrastructure/test_obser
 runs the same tests against the SQL and in-memory repositories.
 """
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -29,6 +30,7 @@ from energy_forecast.infrastructure.repositories import (
     RUN_STATUS_RUNNING,
     SavedForecast,
     check_recent_arguments,
+    rejected_records,
 )
 
 
@@ -184,6 +186,26 @@ class InMemoryPipelineRunRepository:
         check_recent_arguments(kind, limit)
         newest_first = [dict(run) for run in reversed(self.runs.values()) if kind in (None, run["kind"])]
         return sorted(newest_first, key=lambda run: run["started_at"], reverse=True)[:limit]
+
+
+class InMemoryRejectedObservationRepository:
+    """`RejectedObservationRepository` over a list; stores the same records as SQL (`rejected_records`)."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def save(self, run_id: str, rejected: pd.DataFrame) -> int:
+        records = rejected_records(rejected)
+        self.rows.extend({"run_id": run_id, **record} for record in records)
+        return len(records)
+
+    def for_run(self, run_id: str) -> list[dict[str, Any]]:
+        found = sorted((row for row in self.rows if row["run_id"] == run_id), key=lambda row: row["row_index"])
+        return [{"row_index": row["row_index"], "rejection_reason": row["rejection_reason"],
+                 "raw": json.loads(row["raw"])} for row in found]
+
+    def count_by_run(self, run_ids: Sequence[str]) -> dict[str, int]:
+        return {run_id: sum(row["run_id"] == run_id for row in self.rows) for run_id in run_ids}
 
 
 class TickingClock:

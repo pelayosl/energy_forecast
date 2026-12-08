@@ -12,7 +12,12 @@ from energy_forecast.config import load_settings
 from energy_forecast.domain.errors import ExternalServiceError, OriginOutOfRangeError
 from energy_forecast.domain.schema import HORIZON_HOURS
 from energy_forecast.infrastructure.db import create_db_engine
-from energy_forecast.infrastructure.repositories import SqlObservationRepository, SqlPredictionRepository
+from energy_forecast.infrastructure.repositories import (
+    SqlObservationRepository,
+    SqlPipelineRunRepository,
+    SqlPredictionRepository,
+    SqlRejectedObservationRepository,
+)
 from tests.fakes import FailingAIClient, FakeWeatherForecastClient
 
 pytestmark = pytest.mark.usefixtures("restore_root_logger")
@@ -44,6 +49,24 @@ def test_ingest_happy_path_is_idempotent(cli_env, hourly_observations):
     assert ingest.main([]) == EXIT_OK
 
     assert len(stored_observations()) == len(hourly_observations)
+
+
+def test_ingest_quarantines_rejected_rows_of_each_run(cli_env, invalid_observations):
+    invalid_observations.to_csv(cli_env / "energy_weather_es_hourly.csv", index=False)
+
+    assert ingest.main([]) == EXIT_OK
+    assert ingest.main([]) == EXIT_OK  # reprocessing = re-ingest: same observations, the run's own quarantine
+
+    engine = create_db_engine(load_settings().database_url)
+    try:
+        runs = [run["run_id"] for run in SqlPipelineRunRepository(engine).recent("ingest")]
+        quarantine = SqlRejectedObservationRepository(engine)
+        assert quarantine.count_by_run(runs) == {run_id: 3 for run_id in runs}
+        reasons = sorted(row["rejection_reason"] for row in quarantine.for_run(runs[0]))
+    finally:
+        engine.dispose()
+    assert reasons == ["duplicated_time_utc", "duplicated_time_utc", "invalid_flag"]
+    assert len(stored_observations()) == len(invalid_observations) - 3
 
 
 def test_ingest_input_argument_overrides_dataset_path(cli_env, hourly_observations):
