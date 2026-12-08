@@ -14,6 +14,7 @@ ENV_VARS = [
     "NVIDIA_API_KEY",
     "NVIDIA_MODEL",
     "LOG_LEVEL",
+    "PIPELINE_TOKEN",
 ]
 
 
@@ -54,6 +55,31 @@ def test_api_key_is_hidden_in_repr_and_errors():
 
     assert "nvapi-secret-value" not in repr(settings)
     assert "nvapi-secret-value" not in str(settings.model_dump())
+
+
+def test_pipeline_token_is_optional_and_hidden(monkeypatch):
+    assert Settings(_env_file=None).pipeline_token is None  # unset: `POST /pipeline/run` is disabled
+
+    monkeypatch.setenv("PIPELINE_TOKEN", "test.pipeline.value")
+    settings = Settings(_env_file=None)
+
+    assert settings.pipeline_token.get_secret_value() == "test.pipeline.value"
+    assert "test.pipeline.value" not in repr(settings)
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_a_blank_pipeline_token_counts_as_unset(monkeypatch, value):
+    """`PIPELINE_TOKEN=` (as in `.env.example`) must not become a token that an empty `Bearer` would match."""
+    monkeypatch.setenv("PIPELINE_TOKEN", value)
+
+    assert Settings(_env_file=None).pipeline_token is None
+
+
+def test_the_pipeline_token_is_stripped(monkeypatch):
+    """A value pasted with a trailing newline must still match: HTTP strips the header value's outer spaces."""
+    monkeypatch.setenv("PIPELINE_TOKEN", "  test.pipeline.value\n")
+
+    assert Settings(_env_file=None).pipeline_token.get_secret_value() == "test.pipeline.value"
 
 
 def test_unknown_ai_provider_is_rejected():

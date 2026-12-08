@@ -4,12 +4,14 @@ Shared by the `pipeline` and `bootstrap_data` CLIs and, from step 4.3, by the AP
 the steps and the training policy live in one place and not in any interface.
 """
 
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, TypeVar, get_args
+from typing import TypeVar, get_args
 
-from energy_forecast.domain.models import Forecast, IngestionReport, TrainingResult
+from energy_forecast.domain.errors import PipelineAlreadyRunningError
+from energy_forecast.domain.models import Forecast, IngestionReport, TrainingResult, TrainPolicy
 from energy_forecast.infrastructure.model_store import ModelStore
 from energy_forecast.logging_config import get_logger
 from energy_forecast.services.forecast import ForecastService
@@ -18,8 +20,6 @@ from energy_forecast.services.training import TrainingService
 
 logger = get_logger("pipeline")
 
-# auto: train only if there is no model yet (training is the slow step and the model need not change every day)
-TrainPolicy = Literal["auto", "always", "never"]
 TRAIN_POLICIES: tuple[str, ...] = get_args(TrainPolicy)
 
 T = TypeVar("T")
@@ -49,12 +49,23 @@ class PipelineService:
         self._training = training
         self._forecasting = forecasting
         self._model_store = model_store
+        # One run at a time per service instance (the API builds one per process): two runs at once would ingest
+        # and train over each other. Separate processes (a CLI next to the API) are not covered.
+        self._running = threading.Lock()
 
     def run(self, train: TrainPolicy = "auto", forecast: bool = True, explain: bool = True) -> PipelineResult:
         """`forecast=False` stops after training (the deploy build: no call to Open-Meteo); `explain=False` makes
-        the forecast without the AI explanation."""
+        the forecast without the AI explanation. `PipelineAlreadyRunningError` if a run is in progress."""
         if train not in TRAIN_POLICIES:
             raise ValueError(f"Unknown training policy '{train}', expected one of {TRAIN_POLICIES}")
+        if not self._running.acquire(blocking=False):
+            raise PipelineAlreadyRunningError("A pipeline run is already in progress: wait for it to finish")
+        try:
+            return self._run(train, forecast, explain)
+        finally:
+            self._running.release()
+
+    def _run(self, train: TrainPolicy, forecast: bool, explain: bool) -> PipelineResult:
         names = ["ingest"]
         if train == "always" or (train == "auto" and not self._model_store.exists()):
             names.append("train")

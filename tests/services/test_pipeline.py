@@ -4,9 +4,17 @@ The three step services are replaced by stubs that record their calls; what each
 service tests, and the CLIs over the real steps in `tests/cli/test_orchestration_behaviour.py`.
 """
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
-from energy_forecast.domain.errors import DataLoadError, ExternalServiceError, InsufficientHistoryError
+from energy_forecast.domain.errors import (
+    DataLoadError,
+    ExternalServiceError,
+    InsufficientHistoryError,
+    PipelineAlreadyRunningError,
+)
 from energy_forecast.services.pipeline import PipelineService
 from tests.fakes import FakeModelStore
 
@@ -81,8 +89,10 @@ def test_training_policy(steps, train, model_exists, expected):
 
 
 def test_unknown_training_policy_is_rejected_before_any_step(steps):
+    service = make_service(steps)
+
     with pytest.raises(ValueError, match="sometimes"):
-        make_service(steps).run(train="sometimes")
+        service.run(train="sometimes")
 
     assert steps.calls == []
 
@@ -100,6 +110,39 @@ def test_no_explain_is_passed_to_the_forecast(steps):
     assert steps.calls[-1] == ("forecast", {"origin": None, "explain": False})
 
 
+def test_a_second_run_while_one_is_in_progress_is_rejected_without_running_anything(steps):
+    service = make_service(steps)
+    inside, release = threading.Event(), threading.Event()
+    real_ingest = steps.run
+
+    def slow_ingest():
+        inside.set()
+        release.wait(timeout=5)
+        return real_ingest()
+
+    steps.run = slow_ingest
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(service.run)
+        assert inside.wait(timeout=5)
+
+        with pytest.raises(PipelineAlreadyRunningError):
+            service.run()
+
+        release.set()
+        assert first.result(timeout=5).forecast is FORECAST
+    assert step_names(steps) == ["ingest", "train", "forecast"]  # only the first run's steps
+
+
+def test_the_lock_is_released_after_a_failure(steps):
+    service = make_service(steps)
+    steps.fail["ingest"] = DataLoadError("missing CSV")
+    with pytest.raises(DataLoadError):
+        service.run()
+
+    del steps.fail["ingest"]
+    assert service.run().forecast is FORECAST
+
+
 @pytest.mark.parametrize(
     ("failing", "error", "ran"),
     [
@@ -110,9 +153,10 @@ def test_no_explain_is_passed_to_the_forecast(steps):
 )
 def test_the_first_failing_step_stops_the_run_and_its_error_is_raised_unchanged(steps, failing, error, ran):
     steps.fail[failing] = error
+    service = make_service(steps)
 
     with pytest.raises(type(error)) as raised:
-        make_service(steps).run()
+        service.run()
 
     assert raised.value is error  # the caller maps the original error to an exit code / HTTP status
     assert step_names(steps) == ran

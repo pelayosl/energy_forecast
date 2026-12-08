@@ -146,6 +146,8 @@ class LiveMetrics(DomainModel):
 
 RunKind = Literal["ingest", "train", "forecast"]
 RunStatus = Literal["running", "ok", "error"]
+# When a pipeline run trains: auto = only if there is no model yet (training is the slow step) · always · never
+TrainPolicy = Literal["auto", "always", "never"]
 
 
 class PipelineRun(DomainModel):

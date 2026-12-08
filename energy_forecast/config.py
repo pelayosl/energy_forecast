@@ -33,6 +33,17 @@ class Settings(BaseSettings):
     nvidia_api_key: SecretStr | None = None
     nvidia_model: str = DEFAULT_NVIDIA_MODEL
     log_level: str = "INFO"
+    # Bearer token of `POST /pipeline/run` (the scheduled run, D3); unset or blank = the endpoint is disabled
+    pipeline_token: SecretStr | None = None
+
+    @field_validator("pipeline_token", mode="before")
+    @classmethod
+    def clean_token(cls, value: object) -> object:
+        """Stripped, since HTTP strips the header value too (a pasted trailing newline would never match);
+        `PIPELINE_TOKEN=` (as in `.env.example`) means "not configured", never an empty token to match."""
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
     # Field validators run before the model is frozen, so they can return a transformed value.
     @field_validator("model_path", "reports_dir")
