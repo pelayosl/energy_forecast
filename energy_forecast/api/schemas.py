@@ -1,7 +1,7 @@
 """HTTP contracts of the API (ARCHITECTURE §4.2).
 
-Responses that already are domain contracts reuse them: `Forecast` (`/forecast`, `/forecast/latest`), `History`
-(`/history`) and `TrainingResult` (`/model`).
+Responses that already are domain contracts reuse them: `Forecast` (`/forecast`, `/forecast/latest`, and inside
+`/pipeline/run`), `History` (`/history`) and `TrainingResult` (`/model`).
 """
 
 from datetime import datetime, timezone
@@ -9,7 +9,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict
 
-from energy_forecast.domain.models import CheckStatus, HealthChecks
+from energy_forecast.domain.models import CheckStatus, Forecast, HealthChecks, IngestionReport, TrainPolicy
 
 # Outside these years pandas cannot hold the timestamps (and `astimezone` overflows near year 1): a 422, not a 500.
 # Generous on purpose: the data window itself is checked by the services (`insufficient_history`, `/history` limits).
@@ -67,6 +67,21 @@ class ExplainResponse(BaseModel):
     explanation: str
     provider: str
     ai_model: str | None
+
+
+class PipelineRunRequest(BaseModel):
+    """Options of the scheduled run; an empty body means the defaults (as the daily workflow sends it)."""
+    model_config = ConfigDict(extra="forbid")
+
+    train: TrainPolicy = "auto"  # auto: only if there is no model · always · never
+    explain: bool = True
+
+
+class PipelineRunResponse(BaseModel):
+    """What the run did: the same contracts as the steps on their own."""
+    ingestion: IngestionReport
+    trained_model_version: str | None  # `null`: no training this run (the existing model was kept)
+    forecast: Forecast
 
 
 class ErrorDetail(BaseModel):

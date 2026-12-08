@@ -9,6 +9,7 @@ from pathlib import Path
 
 from energy_forecast.bootstrap import build_ingestion_service
 from energy_forecast.cli import EXIT_FAILURE, EXIT_INPUT_ERROR, EXIT_OK, load_cli_settings
+from energy_forecast.config import Settings
 from energy_forecast.domain.errors import DataLoadError, ValidationError
 from energy_forecast.logging_config import get_logger, setup_logging
 
@@ -32,7 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     if settings is None:
         return EXIT_INPUT_ERROR
     if args.input:
-        settings = settings.model_copy(update={"dataset_path": args.input})
+        # `model_copy` skips the validators: resolve it here so a relative `--input` means what `DATASET_PATH` means
+        settings = settings.model_copy(update={"dataset_path": Settings.resolve_dataset_path(args.input)})
 
     setup_logging("DEBUG" if args.verbose else settings.log_level, log_file=args.log_file)
 

@@ -198,3 +198,59 @@
   campos) y del dashboard contra la app real.
 - CI en rojo tras abrir el PR: `httpx2` 2.18 (el `TestClient` de Starlette) rechaza objetos `httpx.Timeout`; en
   local había 2.16. El agente lo reprodujo con las versiones de CI y pasó los *timeouts* a número/tupla.
+
+### 4.1 — Bootstrap de datos y modelo desde un clon limpio
+- Hecho: CLI `bootstrap_data` (`ingest` → `train` solo si no hay modelo, `--retrain`, `--input` ruta o URL); lo usan
+  README, job de integración de CI y, en la fase 5, el build. Corregido: `DATASET_PATH=file://…` se trataba como ruta.
+- Decisiones del usuario: CLI nueva y **sin forecast** (el build no depende de Open-Meteo); despliegue solo con
+  Render nativo, Docker (5.5) queda como alternativa si Render falla.
+- Review (7): 3 corregidos (`--input` relativo se resolvía desde la carpeta actual y no desde la raíz, como
+  `DATASET_PATH`; aviso al conservar un modelo existente; exit 2 por configuración en el README). Rechazados: build sin
+  `NVIDIA_API_KEY` (Render la pasa también al build), `file:/` con una barra, test separado de `ingest`+`train` (ya
+  está en `tests/cli`). Pospuesto a 4.2: lógica de pasos duplicada con `pipeline`.
+- Error del agente: el test del aviso usaba `caplog`, que no ve nada porque `setup_logging` cambia los *handlers*;
+  ahora lee `--log-file`, como el resto de tests de CLI.
+- Verificación: 782 passed; prueba real con el dataset completo vía `file://` en una carpeta temporal (ingest + train
+  en 11 s, segunda ejecución solo ingest, URL inexistente → exit 2).
+
+### 4.2 — `PipelineService`: la orquestación sale de los CLIs
+- Hecho: `services/pipeline.py` (orden, política de entrenamiento, parada en el primer fallo relanzando el error
+  original); `pipeline` y `bootstrap_data` quedan finos, con un único mapeo error → exit code (`cli/__init__.py`).
+- Decisiones del usuario: `ModelStore.exists()` en vez de mirar la ruta desde el CLI; sustituir los tests que
+  cambiaban `ingest/train/forecast.main` (ya no se llaman) por tests de comportamiento con los pasos reales, escritos
+  **antes** del cambio y en verde antes y después, más tests del servicio.
+- Review (6): 3 corregidos (fallo al escribir el informe → exit 1 con log y no traza; diagrama del README con el
+  contrato antiguo; orden de imports). Aceptado y documentado: el exit code depende del tipo de error y no del paso
+  (p. ej. `ValidationError` al entrenar pasa de 1 a 2). Rechazado: crear el cliente de IA sin usarlo en el build (no
+  hace red). Pospuesto a 4.3: un *engine* nuevo por llamada a `build_pipeline_service`.
+- Error del agente: dos tests de ejecución real «pasaban» sin comprobar nada tras el cambio (parcheaban `train.main`,
+  que ya no se llama); el agente lo vio y ahora comprueban el log y la salida.
+- Verificación: 792 passed; prueba real en carpeta temporal: `bootstrap_data` conserva el modelo y `pipeline`
+  predice con Open-Meteo real.
+
+### 4.3 — Ejecución programada: `POST /pipeline/run` + GitHub Actions
+- Hecho: endpoint con `Bearer PIPELINE_TOKEN` (tiempo constante), una ejecución a la vez (409), `PipelineService`
+  construido una vez por app; `daily-pipeline.yml` (05:00 UTC + manual, se salta sin `PROD_URL`) →
+  `scripts/trigger_pipeline.sh` (despierta con `/health`, un solo POST). Nuevo mapeo `DataLoadError` → 502.
+- Decisiones del usuario: **síncrono** (200 con el resumen; el job sale en rojo si falla) frente al 202 en segundo
+  plano del plan, tras pedir más explicación; sin token configurado → 503 `pipeline_run_disabled`.
+- Review (7): 4 corregidos (presupuesto de tiempos del script dentro del `timeout-minutes`, token con espacios o
+  salto de línea, `PROD_URL` pasado por `env` y no interpolado en el shell, token por stdin y no en los argumentos de
+  `curl`). Rechazados: 503 antes del 401 (decisión del usuario), «segundos» (medido: 2,2 s; 8,7 s reentrenando).
+  Pospuesto a 6.4: bloqueos de escritura de SQLite durante la ingesta (1,6 s medidos, por debajo de la espera de 5 s).
+- Error del agente: `TrainPolicy` en `services/` hacía que `api/schemas.py` (que importa el dashboard) arrastrara la
+  capa de servicios; se movió a `domain/models.py`. El `run:` del workflow era YAML inválido (`": "` dentro del JSON);
+  lo marcó el IDE y se pasó a bloque `|`.
+- Verificación: 812 passed; API real con `uvicorn` y el dataset completo, vía el script del workflow: 200, 401
+  (exit 22), 409 con dos llamadas a la vez, ejecuciones visibles en `/pipeline/status`, token ausente del log.
+
+### 4.4 — Cuarentena de filas rechazadas
+- Hecho: tabla `rejected_observations` (fila original en JSON, motivo, `run_id`, posición en el origen), guardada antes
+  del *upsert*; `rows_rejected` por ejecución en `/pipeline/status`; reprocesar = volver a ingerir (documentado).
+- Decisiones del usuario: la tabla solo crece (cada ingesta guarda sus rechazos); recuento por ejecución en
+  `PipelineRun` en vez de un total único.
+- Review (5): 4 corregidos (`to_json` redondeaba a 10 decimales, `row_index` dependía del índice del origen, «línea del
+  CSV = `row_index` + 2» falso con líneas en blanco, `raw` no es el texto del fichero). Rechazado: borrar la cuarentena
+  de una ingesta que falla después de validar (esas filas sí se rechazaron; coherente con la decisión de solo añadir).
+- Verificación: 833 passed; CSV real (0 rechazos) con 4 filas corrompidas a mano, dos ingestas sobre una copia de la BD
+  anterior al paso: tabla creada sin migración, 4 filas por ejecución, `rows_rejected: 4` en la API real.

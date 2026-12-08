@@ -37,8 +37,11 @@ Las piezas marcadas como **(P. III)** se añaden en el Proyecto III sin cambiar 
   Lo hace a través de `dashboard/api_client.py` (`API_URL`, *timeouts*, cuerpo de error → `ApiError` con su
   `request_id`), que devuelve los mismos contratos Pydantic de la API (`domain.models`, `api.schemas`); un test
   comprueba que el dashboard no importa nada más del paquete (ni BD ni servicios).
-- El CLI `pipeline` encadena `ingest` → `train` → `forecast` usando los exit codes como contrato
-  (`scripts/run_pipeline.sh` lo lanza desde cron).
+- La orquestación `ingest` → `train` (si hace falta) → `forecast` es un servicio, `PipelineService`
+  ([`services/pipeline.py`](energy_forecast/services/pipeline.py)): orden, política de entrenamiento y parada en el
+  primer fallo (relanza el error original del paso). La usan los CLIs `pipeline` y `bootstrap_data` (sin `forecast`),
+  que solo traducen el error a exit code, y la usará la ejecución programada de la API (paso 4.3).
+  `scripts/run_pipeline.sh` lanza el CLI desde cron.
 
 ---
 
@@ -66,8 +69,8 @@ Las piezas marcadas como **(P. III)** se añaden en el Proyecto III sin cambiar 
 
 | Capa | Contiene | Responsabilidad | No puede |
 |---|---|---|---|
-| **Interfaz** | CLIs `ingest`, `train`, `forecast`, `pipeline`; rutas FastAPI (P. III) | Validar argumentos/peticiones, llamar a un servicio, elegir exit code o código HTTP, escribir informes | Lógica de negocio, leer CSV, SQL |
-| **Servicios** | `IngestionService`, `TrainingService`, `ForecastService`; `MonitoringService` (P. III) | Orquestar: pedir datos a la infraestructura, pasarlos al dominio y guardar resultados | Conocer HTTP o detalles de la BD (usa `Protocol`) |
+| **Interfaz** | CLIs `ingest`, `train`, `forecast`, `pipeline`, `bootstrap_data`; rutas FastAPI (P. III) | Validar argumentos/peticiones, llamar a un servicio, elegir exit code o código HTTP, escribir informes | Lógica de negocio, leer CSV, SQL |
+| **Servicios** | `IngestionService`, `TrainingService`, `ForecastService`; `MonitoringService`, `PipelineService` (P. III) | Orquestar: pedir datos a la infraestructura, pasarlos al dominio y guardar resultados | Conocer HTTP o detalles de la BD (usa `Protocol`) |
 | **Dominio** | Contratos y lógica pura | Transformar DataFrame → DataFrame / número / modelo | Cualquier I/O |
 | **Infraestructura** | Adaptadores de I/O detrás de un `Protocol` | Leer y escribir en BD, disco y red | Decisiones de negocio |
 
@@ -95,8 +98,18 @@ CLI ingest
   └─► IngestionService.run()
         ├─► DatasetSource.read()                    lee el CSV de dsia-dataset
         ├─► validate(df)                            contrato de entrada (§4.1)
+        ├─► RejectedObservationRepository.save()    cuarentena: filas rechazadas → rejected_observations
         └─► ObservationRepository.upsert(df)        escribe en observations (idempotente)
 ```
+
+**Cuarentena** (paso 4.4): las filas que la validación rechaza (`time_utc` inválido o repetido, indicador que no es
+0/1) se guardan tal como llegaron, con su `rejection_reason` y el `run_id` de la ingesta, **antes** de escribir las
+válidas: si la cuarentena no se puede guardar, la ingesta falla sin cambiar `observations`. Los valores fuera de rango
+no se rechazan (la fila se queda con `NULL`, §4.1). **Reprocesar = volver a ingerir**: se corrige el CSV en
+dsia-dataset y se lanza otra ingesta; el *upsert* es idempotente y las filas que sigan mal vuelven a la cuarentena con
+el nuevo `run_id`. La tabla solo crece (decisión del usuario): cada ingesta conserva sus filas rechazadas, también
+una que falle después de validar (esas filas sí las rechazó; `rows_rejected` lo refleja). Con el CSV
+real no se rechaza ninguna fila (69 198 de 69 198 válidas).
 
 ### Entrenamiento
 
@@ -188,6 +201,7 @@ no escriben ni llaman a servicios externos, así que siguen funcionando con Open
 | `GET /model` | `TrainingResult` del modelo guardado (versión, métricas de test, MAE por hora, periodos, *features*) | 503 `model_unavailable` |
 | `GET /metrics?days=7` | `LiveMetrics`: error en vivo de las previsiones guardadas frente a la demanda real (ver abajo) | 422 si `days` no es un entero entre 1 y 90 |
 | `GET /pipeline/status?kind&limit=20` | `PipelineStatus`: última ejecución de cada tipo y las últimas ejecuciones (ver abajo) | 422 si `kind` no es `ingest`/`train`/`forecast` o `limit` no está entre 1 y 100 |
+| `POST /pipeline/run` + `Authorization: Bearer <PIPELINE_TOKEN>` | `PipelineRunResponse` (ver abajo) | 401 `unauthorized` · 409 `pipeline_running` · 503 `pipeline_run_disabled` · los errores del paso que falle |
 
 **`/metrics`** ([`services/monitoring.py`](energy_forecast/services/monitoring.py), cálculo puro en
 [`domain/monitoring.py`](energy_forecast/domain/monitoring.py)). Respuesta `{start, end, days, verified_hours,
@@ -211,7 +225,9 @@ finito ≥ 0 se trata como desconocido (`null`). El MAE en vivo suele ser algo m
 tiempo **previsto** y no el observado (primera medida local: 740 MW frente a 640 MW, ratio 1,16, con 72 horas).
 
 **`/pipeline/status`** (`MonitoringService.pipeline_status`, lee `pipeline_runs`). Respuesta `{last: {ingest, train,
-forecast}, runs: [PipelineRun]}` con `PipelineRun = {run_id, kind, status, started_at, finished_at, rows, error}`.
+forecast}, runs: [PipelineRun]}` con `PipelineRun = {run_id, kind, status, started_at, finished_at, rows,
+rows_rejected, error}`; `rows_rejected` son las filas que esa ingesta mandó a la cuarentena (de
+`rejected_observations`; 0 en entrenamientos, previsiones e ingestas anteriores al paso 4.4).
 `last` tiene la ejecución más reciente de cada tipo, sea cual sea su estado (`null` si nunca se ejecutó) y no le
 afecta el filtro `kind`; `runs` son las `limit` más recientes (del tipo `kind`, si se da), de la más nueva a la más
 antigua por `started_at` (los empates, sin orden). Una ejecución en curso sale con `status: running` y
@@ -220,6 +236,19 @@ puede llevar rutas locales o detalles internos y el endpoint no tiene autenticac
 (`<Tipo>: <mensaje>`) se queda en `pipeline_runs` y en los logs, que citan el mismo `run_id`. Sin ejecuciones responde 200 con `null` y lista vacía. No llama a servicios externos. `POST /explain` **no**
 se registra como ejecución (decisión del usuario en el paso 2.2): `pipeline_runs` es el registro del *pipeline*
 por lotes, y el estado de las llamadas a la IA lo vigila la comprobación `ai_provider` de `/health` (paso 2.3).
+
+**`POST /pipeline/run`** (paso 4.3, decisión D3; `PipelineRunRequest` / `PipelineRunResponse`): la ejecución
+programada que lanza GitHub Actions (`.github/workflows/daily-pipeline.yml` → `scripts/trigger_pipeline.sh`).
+Cuerpo opcional `{"train": "auto" | "always" | "never", "explain": bool}` (campos desconocidos → 422). Llama a
+`PipelineService.run` y **espera a que termine** (segundos; decisión del usuario: síncrono, para que el job de Actions
+salga en rojo si falla): 200 `{ingestion: IngestionReport, trained_model_version: str | null, forecast: Forecast}`
+(`null` = no entrenó). Un paso que falla responde **su error de siempre** (tabla de abajo) y queda en `pipeline_runs`,
+así que la ejecución se ve en `/pipeline/status` y en la vista de operación. **Token**: `PIPELINE_TOKEN` (`SecretStr`),
+comparado en tiempo constante; sin token configurado (o en blanco) el endpoint está desactivado: 503
+`pipeline_run_disabled` (decisión del usuario: seguro por defecto). Ni el token esperado ni el recibido se registran
+nunca (las cabeceras no se registran y `Bearer …` está en la lista de redacción). **Una ejecución a la vez**: un *lock*
+en `PipelineService`, que la API construye una vez por proceso → 409 `pipeline_running`. Cubre un proceso; con varios
+*workers* o un CLI en paralelo no lo haría (en Render se arranca un solo proceso).
 
 **`POST /explain`** (`ExplainRequest` / `ExplainResponse`): `{"origin": datetime | null}` (sin cuerpo = la última
 previsión guardada) → `{origin, explanation, provider, ai_model}`. Explica una previsión **ya guardada** (nunca
@@ -264,7 +293,9 @@ cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorRes
 | `ExternalTimeoutError` (subclase de la anterior): Open-Meteo o NVIDIA sin respuesta a tiempo | 504 | `upstream_timeout` | Texto fijo |
 | `ForecastNotFoundError`: no hay previsión guardada (para ese origen o ninguna) | 404 | `forecast_not_found` | Mensaje de la excepción |
 | `SummaryNotStoredError`: la previsión se guardó sin resumen | 409 | `summary_not_stored` | Mensaje de la excepción |
-| `AppError` de la propia API (404, 401, 409…) | el suyo | el suyo | el suyo |
+| `PipelineAlreadyRunningError`: ya hay una ejecución del pipeline en curso | 409 | `pipeline_running` | Mensaje de la excepción |
+| `DataLoadError`: el dataset (ruta o URL) no se pudo leer (`/pipeline/run`) | 502 | `dataset_unavailable` | Texto fijo (el mensaje puede llevar rutas) |
+| `AppError` de la propia API: token (401 `unauthorized`, 503 `pipeline_run_disabled`) | el suyo | el suyo | el suyo |
 | Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
 | Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
 
@@ -329,9 +360,10 @@ infraestructura.
 | `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción); `/explain` sustituye la explicación | `/forecast/latest` |
 | `forecast_summaries` | `run_id` (PK), `summary` (JSON de `ForecastSummary`, horas locales con su desfase) | Previsión (siempre, también con `explain=false`) | `/explain` |
 | `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Ingesta, entrenamiento y previsión (CLIs y `POST /forecast`); `/explain` no | `/pipeline/status` |
+| `rejected_observations` | `id` (PK), `run_id` (índice; el de la ingesta), `row_index` (posición de la fila en el origen, desde 0 y sin la cabecera), `rejection_reason`, `raw` (la fila original en JSON, con los valores tal como los leyó pandas) | Ingesta (solo añade) | `/pipeline/status` (recuento por ejecución) |
 
 Cada previsión **añade** filas: nada se sobrescribe, porque la monitorización compara después cada predicción con
-la demanda real. `forecasts` y `forecast_summaries` llegaron en el P. III: `init_schema` crea las tablas que falten
+la demanda real. `forecasts`, `forecast_summaries` y `rejected_observations` llegaron en el P. III: `init_schema` crea las tablas que falten
 (no añade columnas, por eso el resumen va en su propia tabla), así que una BD anterior las recibe sin migración y sus
 ejecuciones antiguas se leen igual (sin explicación ni resumen).
 
@@ -339,7 +371,8 @@ ejecuciones antiguas se leen igual (sin explicación ni resumen).
 
 `DATASET_PATH`, `DATABASE_URL`, `MODEL_PATH`, `REPORTS_DIR`, `AI_PROVIDER` (`mock` por defecto | `nvidia`),
 `AI_MOCK_MODE` (`ok` por defecto | `down` | `timeout`; solo con el mock: provoca los fallos del proveedor sin red),
-`NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`. Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
+`NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`, `PIPELINE_TOKEN` (secreto de `POST /pipeline/run`; vacío = desactivado).
+Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
 configuración es inválida (exit code `2`).
 
 ---
@@ -350,9 +383,9 @@ configuración es inválida (exit code `2`).
 energy_forecast/       # raíz del repositorio
   energy_forecast/
     domain/            # schema, models, errors, validator, features, modeling, evaluation, predictor, summary
-    services/          # ingestion, training, forecast, queries (lecturas de la API), monitoring (P. III)
+    services/          # ingestion, training, forecast, queries (lecturas de la API), monitoring, pipeline (P. III)
     infrastructure/    # dataset_source, db, repositories, weather_client, ai_client, model_store
-    cli/               # ingest, train, forecast, pipeline
+    cli/               # ingest, train, forecast, pipeline, bootstrap_data
     api/               # FastAPI: app, errors, middleware, dependencies, schemas, routers (P. III)
     bootstrap.py       # composición a partir de Settings
     config.py          # lectura de .env

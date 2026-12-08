@@ -146,18 +146,22 @@ class LiveMetrics(DomainModel):
 
 RunKind = Literal["ingest", "train", "forecast"]
 RunStatus = Literal["running", "ok", "error"]
+# When a pipeline run trains: auto = only if there is no model yet (training is the slow step) · always · never
+TrainPolicy = Literal["auto", "always", "never"]
 
 
 class PipelineRun(DomainModel):
     """One row of the run log (`pipeline_runs`), as the API shows it. `finished_at` is `None` while `running`;
     `error` is only the exception type of a failed run (e.g. `FileNotFoundError`; its message, which can hold local
-    paths, stays in the database and the logs) and `None` otherwise."""
+    paths, stays in the database and the logs) and `None` otherwise. `rows_rejected`: rows an ingest quarantined
+    (`rejected_observations`); 0 for train / forecast runs."""
     run_id: str
     kind: RunKind
     status: RunStatus
     started_at: datetime
     finished_at: datetime | None
     rows: int = Field(ge=0)
+    rows_rejected: int = Field(default=0, ge=0)
     error: str | None
 
 

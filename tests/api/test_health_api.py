@@ -19,6 +19,7 @@ from tests.fakes import (
     InMemoryObservationRepository,
     InMemoryPipelineRunRepository,
     InMemoryPredictionRepository,
+    InMemoryRejectedObservationRepository,
 )
 from tests.infrastructure.test_prediction_repository_contract import make_forecast, make_summary
 
@@ -31,7 +32,7 @@ def test_health_is_200_and_lists_every_check():
     app = create_app(Settings(_env_file=None))
     # Nothing ingested, no model, no runs: every check is degraded but the AI provider and drift (no data yet)
     observations, store, runs = InMemoryObservationRepository(), FakeModelStore(), InMemoryPipelineRunRepository()
-    monitoring = MonitoringService(observations, InMemoryPredictionRepository(), store, runs)
+    monitoring = MonitoringService(observations, InMemoryPredictionRepository(), store, runs, InMemoryRejectedObservationRepository())
     app.dependency_overrides[get_health_service] = lambda: HealthService(
         observations, store, runs, AIStatusRecorder(), ai_provider="mock", monitoring=monitoring,
     )

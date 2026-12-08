@@ -229,3 +229,21 @@ def test_store_contract_save_then_load(any_store, small_trained_model):
     assert type(loaded.model) is type(small_trained_model)
     assert loaded.metrics["model_version"] == version
     assert loaded.metrics["hgb"] == {"mae": 600.0, "rmse": 900.0, "mape": 2.2}
+
+
+def test_store_contract_exists_only_after_a_save(any_store, small_trained_model):
+    assert any_store.exists() is False
+
+    any_store.save(small_trained_model, "hgb", METRICS)
+
+    assert any_store.exists() is True
+
+
+def test_exists_does_not_read_the_model(store, paths, joblib_loads):
+    """A cheap check (what `--train auto` asks): an unreadable file still "exists"; `load` is the one that fails."""
+    model_path, _ = paths
+    model_path.parent.mkdir(parents=True)
+    model_path.write_bytes(b"not a joblib file")
+
+    assert store.exists() is True
+    assert joblib_loads == []

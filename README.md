@@ -67,7 +67,7 @@ DATASET_PATH=../dsia-dataset/data/output/energy_weather_es_hourly.csv
 
 Así, cada `--update` de `dsia-dataset` se refleja en la siguiente ejecución de `ingest`, sin copiar ficheros.
 Alternativas: copiar el CSV a `data/` (la ruta por defecto, ignorada por git) o poner en `DATASET_PATH`
-una URL `http(s)://` al CSV.
+una URL `http(s)://` o `file://` al CSV.
 
 Hace falta el dataset **completo**: la partición temporal entrena con 2019-2024, valida con 2025 y evalúa con 2026.
 La muestra de un año del Proyecto I no cubre esos periodos.
@@ -209,20 +209,30 @@ cp .env.example .env   # y ajusta DATASET_PATH (ver "Cómo obtener el CSV")
 Desde la raíz del repositorio, en este orden (no hace falta ninguna clave: por defecto `AI_PROVIDER=mock`):
 
 ```bash
-python -m energy_forecast.cli.ingest     # CSV → validación → tabla observations (idempotente)
+python -m energy_forecast.cli.bootstrap_data   # ingest + train si no hay modelo: estado listo desde un clon limpio
+python -m energy_forecast.cli.forecast         # últimas 336 h + meteo prevista → 24 predicciones + explicación
+```
+
+`bootstrap_data` es el mismo comando que usan el job de integración de CI y el build del despliegue. Equivale a los
+dos pasos por separado:
+
+```bash
+python -m energy_forecast.cli.ingest     # CSV → validación → observations (idempotente); rechazadas → rejected_observations
 python -m energy_forecast.cli.train      # BD → 3 modelos → models/model.joblib + reports/metrics.json
-python -m energy_forecast.cli.forecast   # últimas 336 h + meteo prevista → 24 predicciones + explicación
 ```
 
 | CLI | Opciones | Exit codes |
 |---|---|---|
+| `bootstrap_data` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`), `--retrain` (entrena aunque ya haya modelo). No predice: el build no depende de Open-Meteo | `0` ok · `2` configuración inválida · si no, el código del primer paso que falle |
 | `ingest` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`) | `0` ok · `2` fichero inexistente o schema inválido · `1` error inesperado |
 | `train` | `--tune` (búsqueda de hiperparámetros, más lenta) | `0` ok · `2` sin datos suficientes para train/validación/test · `1` error inesperado |
 | `forecast` | `--origin 2026-10-11T19:00:00+00:00` (por defecto, la última hora con demanda), `--no-explain` | `0` ok · `2` sin modelo, sin historia suficiente u origen inválido · `1` Open-Meteo caído o error inesperado |
 | `pipeline` | `--train auto\|always\|never`, `--no-explain` (ver "Automatización") | `0` ok · el código del primer paso que falle |
 
 Todos aceptan `--log-file RUTA` (copia del log en un fichero) y `-v` (nivel `DEBUG`). Cada ejecución queda registrada
-en la tabla `pipeline_runs` (tipo, estado, filas y error).
+en la tabla `pipeline_runs` (tipo, estado, filas y error). Las filas que la ingesta rechaza quedan en cuarentena en
+`rejected_observations` (fila original, motivo y `run_id`) y su número sale en `/pipeline/status` (`rows_rejected`);
+para reprocesarlas se corrige el CSV y se vuelve a ingerir.
 
 `forecast` necesita que el origen esté dentro del rango que sirve Open-Meteo (unos 3 meses hacia atrás y 15 días hacia
 delante). Para predecir "mañana" basta con actualizar los datos (`build_dataset --update` en `dsia-dataset` +
@@ -261,13 +271,14 @@ puede buscar en este log junto a la causa del error. Un test lo comprueba contra
 
 ### Automatización
 
-**Orquestador.** `python -m energy_forecast.cli.pipeline` ejecuta los pasos en orden y usa sus exit codes como
-contrato entre ellos: un paso solo corre si el anterior devolvió `0`, y el pipeline devuelve el código del paso que
-falló. Así nunca se publica una previsión hecha con una ingesta fallida.
+**Orquestador.** `python -m energy_forecast.cli.pipeline` ejecuta los pasos en orden: un paso solo corre si el
+anterior terminó bien, y el pipeline devuelve el exit code del error que lo paró (`2` entrada, `1` sistema). Así
+nunca se publica una previsión hecha con una ingesta fallida. La orquestación vive en `PipelineService`, el mismo
+servicio que usan `bootstrap_data` y la ejecución programada de la API.
 
 ```text
-ingest ──0──► train (si hace falta) ──0──► forecast ──0──► exit 0
-   └─≠0─ STOP         └─≠0─ STOP              └─≠0─ STOP (exit = código del paso)
+ingest ──ok──► train (si hace falta) ──ok──► forecast ──ok──► exit 0
+   └─error─ STOP       └─error─ STOP             └─error─ STOP (exit según el error: 2 entrada · 1 sistema)
 ```
 
 - `--train auto` (por defecto): entrena solo si no hay modelo guardado. Entrenar es el paso lento y el modelo no
@@ -295,6 +306,28 @@ repositorio como carpeta de inicio (o el script anterior con el `bash.exe` de Gi
 
 El orquestador es deliberadamente simple: un script y una línea de cron, sin Airflow ni similares. CI y cron
 tienen papeles distintos: el CI comprueba el código en cada push; cron ejecuta la corrida de datos.
+
+**Desplegado: GitHub Actions + `POST /pipeline/run`.** En Render no hay cron gratuito ni terminal, así que la corrida
+diaria la lanza [`.github/workflows/daily-pipeline.yml`](.github/workflows/daily-pipeline.yml) (05:00 UTC, y a mano
+con *Run workflow*): llama a la API desplegada con [`scripts/trigger_pipeline.sh`](scripts/trigger_pipeline.sh), que
+primero la despierta con `GET /health` y luego hace un único `POST /pipeline/run` con `Authorization: Bearer
+<PIPELINE_TOKEN>`. La API ejecuta el mismo `PipelineService` que el CLI y **espera a que termine**, así que el job sale
+en rojo si la corrida falla (con el `request_id` para buscarla en los logs) y la corrida queda en
+`GET /pipeline/status` y en la vista de operación del dashboard. Configuración en GitHub (*Settings → Secrets and
+variables → Actions*): variable `PROD_URL` (URL de la API) y secreto `PIPELINE_TOKEN` (el mismo valor que en Render).
+Sin `PROD_URL` el job se salta. Sin `PIPELINE_TOKEN` en el servidor el endpoint responde 503 (desactivado).
+
+| | Local | Desplegado |
+|---|---|---|
+| Quién lo lanza | cron / Programador de tareas | GitHub Actions (`schedule` + `workflow_dispatch`) |
+| Qué ejecuta | `scripts/run_pipeline.sh` → CLI `pipeline` | `scripts/trigger_pipeline.sh` → `POST /pipeline/run` |
+| Dónde se ve el resultado | `logs/pipeline_<fecha>.log`, exit code | Job de Actions, logs de la API, `/pipeline/status`, dashboard |
+
+Para probarlo en local, con la API arrancada y `PIPELINE_TOKEN` definido en ella y en la terminal:
+
+```bash
+PIPELINE_TOKEN=... bash scripts/trigger_pipeline.sh http://127.0.0.1:8000 '{"explain": false}'
+```
 
 ### Ejemplo de salida
 
@@ -336,7 +369,7 @@ pytest -q -m "not integration" --cov=energy_forecast --cov-report=term-missing -
 | Modelo sklearn | Carga e inferencia de un modelo pequeño entrenado en un fixture (`small_trained_model` + `JoblibModelStore`) |
 | Servicios | Ingesta, entrenamiento y previsión de extremo a extremo con *fakes* (`tests/fakes.py`) de todos los `Protocol` |
 | Infraestructura | Repositorios SQL sobre SQLite en `tmp_path` (y los mismos tests de contrato contra los *fakes*), CSV, `JoblibModelStore`, Open-Meteo y NVIDIA con clientes HTTP falsos |
-| CLIs | Exit codes y salidas de `ingest`, `train` y `forecast` con la configuración apuntando a `tmp_path`; orquestador `pipeline` (orden de los pasos, parada en el primer fallo, política de entrenamiento y una ejecución completa con los pasos reales) |
+| CLIs | Exit codes y salidas de `ingest`, `train` y `forecast` con la configuración apuntando a `tmp_path`; `pipeline` y `bootstrap_data` con los pasos reales (exit code y ejecuciones registradas en `pipeline_runs` para cada fallo). El orden de los pasos y la política de entrenamiento, en los tests de `PipelineService` |
 | **Integración** (`-m integration`) | Pipeline completo `ingest → train → forecast` con los CLIs reales sobre la muestra real (`tests/test_integration.py`); validación de la muestra; llamadas reales a Open-Meteo y NVIDIA |
 
 Los tests de integración de Open-Meteo y NVIDIA necesitan red (y `NVIDIA_API_KEY` el segundo, que se salta si no

@@ -39,3 +39,7 @@ class ForecastNotFoundError(Exception):
 
 class SummaryNotStoredError(Exception):
     '''The stored forecast has no saved summary to explain it from (saved before summaries were stored)'''
+
+
+class PipelineAlreadyRunningError(Exception):
+    '''A pipeline run is already in progress in this process; only one runs at a time'''

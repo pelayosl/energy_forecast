@@ -17,14 +17,16 @@ from energy_forecast.infrastructure.repositories import (
     SqlObservationRepository,
     SqlPipelineRunRepository,
     SqlPredictionRepository,
+    SqlRejectedObservationRepository,
 )
 from energy_forecast.infrastructure.weather_client import OpenMeteoForecastClient
+from energy_forecast.logging_config import get_logger
 from energy_forecast.services.forecast import ForecastService
 from energy_forecast.services.health import HealthService
 from energy_forecast.services.ingestion import IngestionService
 from energy_forecast.services.monitoring import MonitoringService
+from energy_forecast.services.pipeline import PipelineService
 from energy_forecast.services.queries import ForecastQueryService
-from energy_forecast.logging_config import get_logger
 from energy_forecast.services.training import TrainingService
 
 logger = get_logger("bootstrap")
@@ -40,12 +42,13 @@ def _database(settings: Settings) -> Engine:
 
 
 def build_ingestion_service(settings: Settings) -> IngestionService:
-    """`CsvDatasetSource(settings.dataset_path)` + SQL repositories."""
+    """`CsvDatasetSource(settings.dataset_path)` + SQL repositories (with the quarantine of rejected rows)."""
     engine = _database(settings)
     return IngestionService(
         source=CsvDatasetSource(settings.dataset_path),
         observations=SqlObservationRepository(engine),
         runs=SqlPipelineRunRepository(engine),
+        rejected=SqlRejectedObservationRepository(engine),
     )
 
 
@@ -82,6 +85,30 @@ def build_forecast_service(settings: Settings, ai_status: AIStatusRecorder | Non
     )
 
 
+def build_pipeline_service(settings: Settings, ai_status: AIStatusRecorder | None = None) -> PipelineService:
+    """The three step services (as `build_ingestion_service`, `build_training_service` and `build_forecast_service`
+    build them, over one engine) + the `JoblibModelStore` for the "is there a model?" check."""
+    engine = _database(settings)
+    observations = SqlObservationRepository(engine)
+    runs = SqlPipelineRunRepository(engine)
+    model_store = _model_store(settings)
+    return PipelineService(
+        ingestion=IngestionService(
+            CsvDatasetSource(settings.dataset_path), observations, runs, SqlRejectedObservationRepository(engine)
+        ),
+        training=TrainingService(observations, model_store, runs),
+        forecasting=ForecastService(
+            observations=observations,
+            weather=OpenMeteoForecastClient(),
+            model_store=model_store,
+            predictions=SqlPredictionRepository(engine),
+            runs=runs,
+            ai_client=_ai_client(settings, ai_status),
+        ),
+        model_store=model_store,
+    )
+
+
 def build_query_service(settings: Settings) -> ForecastQueryService:
     """SQL repositories + `JoblibModelStore`: read-only, no external clients."""
     engine = _database(settings)
@@ -100,6 +127,7 @@ def build_monitoring_service(settings: Settings) -> MonitoringService:
         predictions=SqlPredictionRepository(engine),
         model_store=_model_store(settings),
         runs=SqlPipelineRunRepository(engine),
+        rejected=SqlRejectedObservationRepository(engine),
     )
 
 
@@ -133,9 +161,10 @@ def build_health_service(settings: Settings, ai_status: AIStatusRecorder) -> Hea
         observations: Any = SqlObservationRepository(engine)
         predictions: Any = SqlPredictionRepository(engine)
         runs: Any = SqlPipelineRunRepository(engine)
+        rejected: Any = SqlRejectedObservationRepository(engine)
     except Exception as exc:
         logger.exception("Database engine for /health could not be created")
-        observations = predictions = runs = _Unavailable(exc)
+        observations = predictions = runs = rejected = _Unavailable(exc)
     model_store = _model_store(settings)
     return HealthService(
         observations=observations,
@@ -143,5 +172,5 @@ def build_health_service(settings: Settings, ai_status: AIStatusRecorder) -> Hea
         runs=runs,
         ai_status=ai_status,
         ai_provider=settings.ai_provider,
-        monitoring=MonitoringService(observations, predictions, model_store, runs),  # the drift check
+        monitoring=MonitoringService(observations, predictions, model_store, runs, rejected),  # the drift check
     )

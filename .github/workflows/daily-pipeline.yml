@@ -1,0 +1,44 @@
+name: daily-pipeline
+
+# Scheduled run of the deployed pipeline (decision D3): ingest → train (when needed) → forecast on the API.
+# The job is red when the run fails; the outcome is also in GET /pipeline/status and the dashboard's ops view.
+#
+# Setup (repository Settings → Secrets and variables → Actions):
+#   variable PROD_URL        base URL of the deployed API, e.g. https://<api>.onrender.com
+#   secret   PIPELINE_TOKEN  the same value as the API's PIPELINE_TOKEN environment variable
+# Until PROD_URL is set (before the deploy, phase 5) the job is skipped instead of failing every day.
+
+on:
+  schedule:
+    - cron: "0 5 * * *"   # 05:00 UTC daily (06:00/07:00 in Madrid); GitHub may start it some minutes late
+  workflow_dispatch:
+    inputs:
+      train:
+        description: "Training policy"
+        type: choice
+        options: [auto, always, never]
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-pipeline   # never two runs at once from here (the API also answers 409)
+  cancel-in-progress: false
+
+jobs:
+  run:
+    name: POST /pipeline/run
+    if: ${{ vars.PROD_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15   # above the script's budget: wake ≈ 5 min + run ≤ 5 min
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trigger the pipeline on the deployed API
+        # Values go through `env`, never `${{ }}` inside the script: no shell injection from a variable
+        env:
+          PROD_URL: ${{ vars.PROD_URL }}
+          PIPELINE_TOKEN: ${{ secrets.PIPELINE_TOKEN }}
+          TRAIN: ${{ inputs.train || 'auto' }}
+        run: |
+          bash scripts/trigger_pipeline.sh "$PROD_URL" "{\"train\": \"${TRAIN}\"}"

@@ -51,6 +51,9 @@ class ModelStore(Protocol):
         The returned object may be shared with other callers: treat it (and its `metrics`) as read-only.
         """
 
+    def exists(self) -> bool:
+        """Cheap check that a model has been saved, without loading it (`load` may still fail if it is corrupt)."""
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -103,6 +106,9 @@ class JoblibModelStore:
                 self._cached = self._read()  # if it raises, the old cache stays but its key no longer matches
                 self._cached_key = key
             return self._cached
+
+    def exists(self) -> bool:
+        return self._model_path.is_file()
 
     def _file_key(self) -> tuple[int, int, int]:
         """Changes whenever the file is replaced: `save` writes a temporary file and renames it, so the inode (file

@@ -5,14 +5,19 @@ from datetime import datetime, timezone
 
 import pytest
 
-from energy_forecast import bootstrap
+from energy_forecast import bootstrap, config
 from energy_forecast.cli import EXIT_FAILURE, EXIT_INPUT_ERROR, EXIT_OK
 from energy_forecast.cli import forecast, ingest, train
 from energy_forecast.config import load_settings
 from energy_forecast.domain.errors import ExternalServiceError, OriginOutOfRangeError
 from energy_forecast.domain.schema import HORIZON_HOURS
 from energy_forecast.infrastructure.db import create_db_engine
-from energy_forecast.infrastructure.repositories import SqlObservationRepository, SqlPredictionRepository
+from energy_forecast.infrastructure.repositories import (
+    SqlObservationRepository,
+    SqlPipelineRunRepository,
+    SqlPredictionRepository,
+    SqlRejectedObservationRepository,
+)
 from tests.fakes import FailingAIClient, FakeWeatherForecastClient
 
 pytestmark = pytest.mark.usefixtures("restore_root_logger")
@@ -46,11 +51,43 @@ def test_ingest_happy_path_is_idempotent(cli_env, hourly_observations):
     assert len(stored_observations()) == len(hourly_observations)
 
 
+def test_ingest_quarantines_rejected_rows_of_each_run(cli_env, invalid_observations):
+    invalid_observations.to_csv(cli_env / "energy_weather_es_hourly.csv", index=False)
+
+    assert ingest.main([]) == EXIT_OK
+    assert ingest.main([]) == EXIT_OK  # reprocessing = re-ingest: same observations, the run's own quarantine
+
+    engine = create_db_engine(load_settings().database_url)
+    try:
+        runs = [run["run_id"] for run in SqlPipelineRunRepository(engine).recent("ingest")]
+        quarantine = SqlRejectedObservationRepository(engine)
+        assert quarantine.count_by_run(runs) == {run_id: 3 for run_id in runs}
+        reasons = sorted(row["rejection_reason"] for row in quarantine.for_run(runs[0]))
+    finally:
+        engine.dispose()
+    assert reasons == ["duplicated_time_utc", "duplicated_time_utc", "invalid_flag"]
+    assert len(stored_observations()) == len(invalid_observations) - 3
+
+
 def test_ingest_input_argument_overrides_dataset_path(cli_env, hourly_observations):
     other = cli_env / "other.csv"
     hourly_observations.head(50).to_csv(other, index=False)
 
     assert ingest.main(["--input", str(other)]) == EXIT_OK
+
+    assert len(stored_observations()) == 50
+
+
+def test_ingest_relative_input_is_resolved_like_dataset_path(cli_env, hourly_observations, monkeypatch):
+    """A relative `--input` is read from the project root (as `DATASET_PATH` is), not from the current folder."""
+    project_dir, elsewhere = cli_env / "project", cli_env / "elsewhere"
+    (project_dir / "data").mkdir(parents=True)
+    elsewhere.mkdir()
+    hourly_observations.head(50).to_csv(project_dir / "data" / "other.csv", index=False)
+    monkeypatch.setattr(config, "PROJECT_DIR", project_dir)
+    monkeypatch.chdir(elsewhere)
+
+    assert ingest.main(["--input", "data/other.csv"]) == EXIT_OK
 
     assert len(stored_observations()) == 50
 

@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from energy_forecast import bootstrap
-from energy_forecast.cli import EXIT_OK, forecast, ingest, train
+from energy_forecast.cli import EXIT_OK, bootstrap_data, forecast
 from energy_forecast.domain import modeling
 from energy_forecast.domain.schema import HORIZON_HOURS, LOAD_MW_RANGE
 from tests.fakes import FakeWeatherForecastClient
@@ -57,9 +57,8 @@ def pipeline_env(tmp_path, monkeypatch, weather_forecast_24h):
 def test_full_pipeline_on_real_sample(pipeline_env):
     tmp_path, weather = pipeline_env
 
-    # Act: the three CLIs in order, as in the README
-    assert ingest.main([]) == EXIT_OK
-    assert train.main([]) == EXIT_OK
+    # Act: bootstrap (ingest + train, the deploy build command) and then forecast, as in the README
+    assert bootstrap_data.main([]) == EXIT_OK
     assert forecast.main([]) == EXIT_OK
 
     # Training: model and metrics saved, and the saved model is the one with the best validation MAE.

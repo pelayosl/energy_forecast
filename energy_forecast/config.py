@@ -8,6 +8,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_DIR = Path(__file__).parents[1]
 SQLITE_PREFIX = "sqlite:///"
+# `DATASET_PATH` values that are read as URLs (the same ones `CsvDatasetSource` accepts), not as local paths
+DATASET_URL_PREFIXES = ("http://", "https://", "file://")
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"  # D13
 AIMockMode = Literal["ok", "down", "timeout"]
 
@@ -31,6 +33,17 @@ class Settings(BaseSettings):
     nvidia_api_key: SecretStr | None = None
     nvidia_model: str = DEFAULT_NVIDIA_MODEL
     log_level: str = "INFO"
+    # Bearer token of `POST /pipeline/run` (the scheduled run, D3); unset or blank = the endpoint is disabled
+    pipeline_token: SecretStr | None = None
+
+    @field_validator("pipeline_token", mode="before")
+    @classmethod
+    def clean_token(cls, value: object) -> object:
+        """Stripped, since HTTP strips the header value too (a pasted trailing newline would never match);
+        `PIPELINE_TOKEN=` (as in `.env.example`) means "not configured", never an empty token to match."""
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
     # Field validators run before the model is frozen, so they can return a transformed value.
     @field_validator("model_path", "reports_dir")
@@ -43,7 +56,7 @@ class Settings(BaseSettings):
     @classmethod
     def resolve_dataset_path(cls, location: str) -> str:
         """Same as `resolve_path`, but URLs are kept as they are."""
-        if location.startswith(("http://", "https://")) or Path(location).is_absolute():
+        if location.startswith(DATASET_URL_PREFIXES) or Path(location).is_absolute():
             return location
         return str(PROJECT_DIR / location)
 

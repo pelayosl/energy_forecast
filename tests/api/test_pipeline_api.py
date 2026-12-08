@@ -7,18 +7,20 @@ from energy_forecast.api.app import create_app
 from energy_forecast.api.dependencies import get_monitoring_service
 from energy_forecast.config import Settings
 from energy_forecast.domain.models import PipelineStatus
+from energy_forecast.domain.validator import validate_observations
 from energy_forecast.services.monitoring import MonitoringService
 from tests.fakes import (
     FakeModelStore,
     InMemoryObservationRepository,
     InMemoryPipelineRunRepository,
     InMemoryPredictionRepository,
+    InMemoryRejectedObservationRepository,
     TickingClock,
 )
 
 pytestmark = pytest.mark.usefixtures("restore_root_logger")
 
-RUN_FIELDS = {"run_id", "kind", "status", "started_at", "finished_at", "rows", "error"}
+RUN_FIELDS = {"run_id", "kind", "status", "started_at", "finished_at", "rows", "rows_rejected", "error"}
 
 
 @pytest.fixture
@@ -27,18 +29,24 @@ def runs() -> InMemoryPipelineRunRepository:
 
 
 @pytest.fixture
-def client(runs) -> TestClient:
+def rejected() -> InMemoryRejectedObservationRepository:
+    return InMemoryRejectedObservationRepository()
+
+
+@pytest.fixture
+def client(runs, rejected) -> TestClient:
     service = MonitoringService(
-        InMemoryObservationRepository(), InMemoryPredictionRepository(), FakeModelStore(), runs
+        InMemoryObservationRepository(), InMemoryPredictionRepository(), FakeModelStore(), runs, rejected
     )
     app = create_app(Settings(_env_file=None))
     app.dependency_overrides[get_monitoring_service] = lambda: service
     return TestClient(app)
 
 
-def test_pipeline_status_lists_the_runs(client, runs):
+def test_pipeline_status_lists_the_runs(client, runs, rejected, invalid_observations):
     ingest = runs.start("ingest")
-    runs.finish(ingest, "ok", rows=384)
+    runs.finish(ingest, "ok", rows=381)
+    rejected.save(ingest, validate_observations(invalid_observations)[1])
     train = runs.start("train")
     runs.finish(train, "error", error=r"FileNotFoundError: [Errno 2] No such file: 'C:\Users\someone\x.csv'")
 
@@ -49,7 +57,9 @@ def test_pipeline_status_lists_the_runs(client, runs):
     assert set(body) == {"last", "runs"}
     PipelineStatus.model_validate(body)  # the JSON is the documented contract
     assert set(body["last"]) == {"ingest", "train", "forecast"}
-    assert body["last"]["ingest"]["rows"] == 384
+    assert body["last"]["ingest"]["rows"] == 381
+    assert body["last"]["ingest"]["rows_rejected"] == 3  # the quarantine of that run (step 4.4)
+    assert body["last"]["train"]["rows_rejected"] == 0
     assert body["last"]["train"]["status"] == "error"
     assert body["last"]["train"]["error"] == "FileNotFoundError"
     assert "someone" not in response.text and "x.csv" not in response.text  # no paths or messages leak

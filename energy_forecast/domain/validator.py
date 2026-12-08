@@ -43,12 +43,14 @@ def validate_observations(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     Returns `(observations, rejected)`:
 
     - `observations`: `REQUIRED_COLUMNS` with parsed types, sorted by `time_utc`, new index
-    - `rejected`: the original rows (unparsed values) plus a `rejection_reason` column
+    - `rejected`: the original rows (values as the source gave them) plus a `rejection_reason` column, indexed by
+      their 0-based position in `frame` (whatever index `frame` had), which the quarantine stores as `row_index`
     """
     missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
     if missing:
         raise SchemaError(f"Missing required columns: {missing}")
 
+    frame = frame.reset_index(drop=True)  # labels = positions in the source, for the quarantine
     temp = frame[REQUIRED_COLUMNS].copy()
 
     # Parse types; values that cannot be parsed become NaT / NaN

@@ -6,13 +6,25 @@ import pytest
 
 from energy_forecast.domain.errors import DataLoadError, SchemaError
 from energy_forecast.services.ingestion import IngestionService
-from tests.fakes import FakeDatasetSource, InMemoryObservationRepository, InMemoryPipelineRunRepository
+from tests.conftest import DUPLICATED_ROWS, INVALID_FLAG_ROW
+from tests.fakes import (
+    FakeDatasetSource,
+    InMemoryObservationRepository,
+    InMemoryPipelineRunRepository,
+    InMemoryRejectedObservationRepository,
+)
 
 
-def build_service(source: FakeDatasetSource):
+def build_service(source: FakeDatasetSource, rejected=None):
     observations = InMemoryObservationRepository()
     runs = InMemoryPipelineRunRepository()
-    return IngestionService(source, observations, runs), observations, runs
+    rejected = rejected if rejected is not None else InMemoryRejectedObservationRepository()
+    return IngestionService(source, observations, runs, rejected), observations, runs
+
+
+class FailingRejectedRepository(InMemoryRejectedObservationRepository):
+    def save(self, run_id, rejected):
+        raise OSError("disk full")
 
 
 def test_ingestion_writes_valid_rows_and_reports(invalid_observations):
@@ -75,3 +87,44 @@ def test_ingestion_logs_rejected_rows_by_reason(invalid_observations, caplog):
     assert "read=384 valid=381 rejected=3 written=381" in caplog.text
     assert "'duplicated_time_utc': 2" in caplog.text
     assert "'invalid_flag': 1" in caplog.text
+
+
+def test_ingestion_quarantines_the_rejected_rows_under_its_run(invalid_observations):
+    rejected = InMemoryRejectedObservationRepository()
+    service, _, _ = build_service(FakeDatasetSource(invalid_observations), rejected)
+
+    service.run()
+
+    stored = rejected.for_run("run-1")
+    assert [row["row_index"] for row in stored] == sorted([*DUPLICATED_ROWS, INVALID_FLAG_ROW])
+    assert [row["rejection_reason"] for row in stored] == ["duplicated_time_utc", "duplicated_time_utc", "invalid_flag"]
+
+
+def test_reingesting_quarantines_the_rows_again_under_the_new_run(invalid_observations):
+    rejected = InMemoryRejectedObservationRepository()
+    service, observations, _ = build_service(FakeDatasetSource(invalid_observations), rejected)
+
+    service.run()
+    service.run()
+
+    assert rejected.count_by_run(["run-1", "run-2"]) == {"run-1": 3, "run-2": 3}  # append per run (user decision)
+    assert len(observations.range()) == len(invalid_observations) - 3
+
+
+def test_clean_data_quarantines_nothing(hourly_observations):
+    rejected = InMemoryRejectedObservationRepository()
+    service, _, _ = build_service(FakeDatasetSource(hourly_observations), rejected)
+
+    service.run()
+
+    assert rejected.for_run("run-1") == []
+
+
+def test_a_failed_quarantine_fails_the_run_before_writing(invalid_observations):
+    service, observations, runs = build_service(FakeDatasetSource(invalid_observations), FailingRejectedRepository())
+
+    with pytest.raises(OSError):
+        service.run()
+
+    assert runs.get("run-1")["status"] == "error"
+    assert observations.range().empty  # nothing written: the run either keeps everything or nothing changes

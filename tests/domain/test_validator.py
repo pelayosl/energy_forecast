@@ -145,6 +145,14 @@ def test_rejected_rows_keep_original_values(invalid_observations):
     assert rejected.loc[INVALID_FLAG_ROW, "time_utc"] == invalid_observations.loc[INVALID_FLAG_ROW, "time_utc"]
 
 
+def test_rejected_rows_are_indexed_by_their_position_in_the_source(invalid_observations):
+    shifted = invalid_observations.set_axis([f"row-{i}" for i in range(len(invalid_observations))])  # not a RangeIndex
+
+    rejected = validate_observations(shifted)[1]
+
+    assert list(rejected.index) == sorted([*DUPLICATED_ROWS, INVALID_FLAG_ROW])
+
+
 def test_output_is_sorted_by_time(hourly_observations):
     shuffled = hourly_observations.sample(frac=1, random_state=0)
 
