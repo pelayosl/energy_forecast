@@ -298,3 +298,25 @@
   los tests (los del dashboard ya las importan así; refactor aparte).
 - Verificación: 851 passed (20 nuevos, primero en rojo); ejecución real contra la API del clon limpio: `Smoke OK` con
   un reintento real al arrancar, `FAIL wake` con la API parada, exit 2 con una URL sin esquema. El run en Actions, en 5.4.
+
+### 5.4 — Despliegue en Render (Blueprint)
+- Hecho: `render.yaml` con la API y el dashboard (frankfurt, plan gratuito); el agente creó el Blueprint y siguió los
+  deploys con el MCP de Render; las claves las metió el usuario en el dashboard de Render, nunca en el chat.
+- Decisiones del usuario: región frankfurt, proveedor nvidia, `PIPELINE_TOKEN` generado por Render; desplegar primero
+  con SQLite y pasar luego a Neon (5.4b).
+- Fallos encontrados al desplegar (con test): el error de configuración imprimía parte del `PIPELINE_TOKEN` en el log
+  del build (`hide_input_in_errors`); un 429 de Open-Meteo con `Retry-After` dejaba `POST /forecast` colgado (ahora
+  falla al momento).
+- Verificación: smoke OK en la URL pública; `daily-pipeline` lanzado a mano desde Actions: verde y visible en
+  `/pipeline/status` (ingest + forecast).
+
+### 5.4b — Base de datos persistente (Neon)
+- Hecho: `DATABASE_URL` a Postgres en Neon (psycopg 3, `pool_pre_ping`, pool acotado); los tests de contrato de los
+  repositorios corren también contra un Postgres real (opt-in local, job `postgres` en CI).
+- Decisiones del usuario: Neon frente a Render Postgres (caduca a los 30 días); `psycopg[binary]` aprobado; la cadena
+  de conexión la pegó el usuario en Render (el agente no la leyó).
+- Review (8): 7 corregidos (alias `postgres+driver`, pool y espera de 10 s, guarda `_test` antes de borrar tablas,
+  imports, finales de línea); rechazado: ampliar el job `postgres` a toda la suite (solo los repositorios tocan SQL).
+- Error del agente: lanzó el smoke antes de que el deploy nuevo estuviera live; despertó la instancia antigua
+  (SQLite) y dio OK. Se vio por la versión del modelo y se redesplegó.
+- Verificación: 865 passed (287 contra Postgres); en Render, el forecast sigue tras reiniciar el servicio.
