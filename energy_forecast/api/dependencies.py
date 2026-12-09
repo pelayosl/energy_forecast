@@ -14,6 +14,7 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from energy_forecast.api.errors import AppError
+from energy_forecast.api.rate_limit import retry_after_header
 from energy_forecast.bootstrap import (
     build_forecast_service,
     build_health_service,
@@ -85,6 +86,18 @@ def require_pipeline_token(
     received = credentials.credentials if credentials is not None else ""
     if not secrets.compare_digest(received.encode(), expected.get_secret_value().encode()):
         raise AppError(401, "unauthorized", "Missing or invalid bearer token")
+
+
+def limit_paid_calls(request: Request) -> None:
+    """429 `rate_limited` once `POST /forecast` and `POST /explain` together pass the per-process budget
+    (`api/rate_limit.py`). Runs before the body is validated and before any service is built, so a request
+    that then fails validation (422) still counts: cheap, and a flood of valid requests blocks just the same."""
+    wait_s = request.app.state.paid_call_limiter.acquire()
+    if wait_s is not None:
+        retry_after = retry_after_header(wait_s)
+        raise AppError(429, "rate_limited",
+                       f"Too many forecast or explanation requests; retry in {retry_after} s",
+                       headers={"Retry-After": retry_after})
 
 
 ForecastServiceDep = Annotated[ForecastService, Depends(get_forecast_service)]
