@@ -379,3 +379,14 @@
   cortada, pasó al repetirlo).
 - Verificación: 958 passed (suite completa); ejecución real contra una API local desechable: tiempo de Open-Meteo
   desde esta IP, previsión guardada con `provided` y el token fuera de los logs.
+
+### 6.1 — Diagrama del sistema (requisito obligatorio)
+- Hecho: §1 de `ARCHITECTURE.md` reescrita según el PDF: diagrama Mermaid (fuentes → Bronze → validación y
+  cuarentena → Silver → Gold → motor → API/dashboard → usuario; orquestador y monitorización discontinuos), tabla por
+  componente, flujos de datos, control y negocio, y ETL frente a ELT; imagen en `docs/` y test que la protege.
+- Decisiones del usuario: exportar con mermaid-cli por `npx` (sin dependencia nueva en el repo; comando en §1.1).
+- Review (7): corregidos todos: la capa Raw no es inmutable (`dataset-latest` se sustituye cada día; el riesgo pasa a
+  6.4), el orquestador llega a los pasos por `POST /pipeline/run`, motor también por petición, reintento con
+  `provided`, test de flechas discontinuas más estricto, comentarios de `smoke.yml` y un solo comando de exportación.
+- Verificación: 958 passed; el diagrama renderiza (revisado en imagen; la versión horizontal era ilegible y se pasó
+  a vertical).
