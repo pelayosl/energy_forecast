@@ -404,3 +404,11 @@
   concurrencia de los workflows, y repetía sin comprobarlo que la previsión sirve para el mercado diario.
 - Verificación: clon limpio desde GitHub con Python 3.12 siguiendo solo el README: `bootstrap_data` en 17 s,
   `forecast`, `Smoke OK` contra su API y el dashboard renderizado sin errores contra ella.
+
+### 6.3 — RELEASE.md
+- Hecho: `RELEASE.md` con versión, contenido y problemas conocidos, enlazado desde el README; test de enlaces y anclas.
+- Problema conocido nuevo: el día siguiente a un festivo (9-12-2026, MAE real 2.789 MW, 4,4 veces el de test),
+  medido con `/history`; en README como limitación y como mejora (festivo en los retardos).
+- Decisiones del usuario: sin guion de demo, plan B ni ensayo, porque la presentación ya se hizo (2-12-2026).
+- Error del agente: escribió el guion y las capturas sin preguntar si la presentación seguía pendiente; el subagente
+  de review mostró las líneas no secretas de `.env` (filtró claves y tokens), algo que AGENTS.md prohíbe.
