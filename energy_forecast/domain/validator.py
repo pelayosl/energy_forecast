@@ -33,8 +33,8 @@ def validate_observations(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     Rules:
 
     - every column of `REQUIRED_COLUMNS` must exist (extra columns are ignored), otherwise `SchemaError`
-    - `time_utc` must be a valid ISO 8601 date and must not be duplicated (all copies of a repeated hour
-      are rejected); `time_local` is recomputed from `time_utc`, which is the source of truth
+    - `time_utc` must be a valid ISO 8601 date, on the hour (one row at :30 would move the whole hourly grid of
+      the features) and must not be duplicated (all copies of a repeated hour are rejected); `time_local` is recomputed from `time_utc`, which is the source of truth
     - flags (`FLAG_COLUMNS`) must be 0 or 1, otherwise the row is rejected
     - `load_mw` null or outside `LOAD_MW_RANGE` --> the row is kept with `load_mw` = NaN, so the lags of the
       following hours stay aligned (training excludes it as a target)
@@ -62,10 +62,12 @@ def validate_observations(frame: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     # Rows that break the hourly grid or have invalid flags are rejected
     invalid_time = temp[TIME_COLUMN].isna()
     duplicated_time = temp[TIME_COLUMN].duplicated(keep=False) & ~invalid_time
+    off_hour_time = (temp[TIME_COLUMN] != temp[TIME_COLUMN].dt.floor("h")) & ~invalid_time
     invalid_flags = ~temp[FLAG_COLUMNS].isin([0, 1]).all(axis=1)
 
     reasons = pd.Series(pd.NA, index=temp.index, dtype="string")
     reasons = reasons.mask(invalid_flags, "invalid_flag")
+    reasons = reasons.mask(off_hour_time, "off_hour_time_utc")
     reasons = reasons.mask(duplicated_time, "duplicated_time_utc")
     reasons = reasons.mask(invalid_time, "invalid_time_utc")
     rejected_mask = reasons.notna()

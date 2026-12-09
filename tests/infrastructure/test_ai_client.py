@@ -324,3 +324,34 @@ def test_nvidia_http_error_includes_the_status_code():
 
     with pytest.raises(ExternalServiceError, match="HTTP 401"):
         client.explain(make_summary())
+
+
+class _MalformedInferenceClient:
+    """An answer whose choice has no message: the provider's fault, so it must fall back like any other."""
+
+    def chat_completion(self, **kwargs):
+        return SimpleNamespace(choices=[SimpleNamespace(message=None, finish_reason="stop")])
+
+
+def test_nvidia_malformed_answer_raises_external_service_error():
+    client = NvidiaClient("nvapi-test", "owner/model", inference_client=_MalformedInferenceClient())
+
+    with pytest.raises(ExternalServiceError, match="unexpected answer"):
+        client.explain(make_summary())
+
+
+def test_max_tokens_leaves_room_for_four_sentences():
+    """200 cut off real answers twice on 2026-12-09 (step 6.4)."""
+    assert MAX_TOKENS >= 400
+
+
+class _NoFinishReasonInferenceClient:
+    def chat_completion(self, **kwargs):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="The peak is at 20:00."))])
+
+
+def test_nvidia_answer_without_finish_reason_raises_external_service_error():
+    client = NvidiaClient("nvapi-test", "owner/model", inference_client=_NoFinishReasonInferenceClient())
+
+    with pytest.raises(ExternalServiceError, match="unexpected answer"):
+        client.explain(make_summary())

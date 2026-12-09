@@ -5,6 +5,7 @@ from typing import Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 PROJECT_DIR = Path(__file__).parents[1]
 SQLITE_PREFIX = "sqlite:///"
@@ -12,6 +13,9 @@ SQLITE_PREFIX = "sqlite:///"
 DATASET_URL_PREFIXES = ("http://", "https://", "file://")
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"  # D13
 AIMockMode = Literal["ok", "down", "timeout"]
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+# Other names `logging` accepts for the same levels
+_LOG_LEVEL_ALIASES = {"WARN": "WARNING", "FATAL": "CRITICAL"}
 
 
 class Settings(BaseSettings):
@@ -36,7 +40,7 @@ class Settings(BaseSettings):
     # `SecretStr`: the key is shown as '**********' in reprs, logs and errors; `.get_secret_value()` reads it
     nvidia_api_key: SecretStr | None = None
     nvidia_model: str = DEFAULT_NVIDIA_MODEL
-    log_level: str = "INFO"
+    log_level: LogLevel = "INFO"
     # Bearer token of `POST /pipeline/run` (the scheduled run, D3); unset or blank = the endpoint is disabled
     pipeline_token: SecretStr | None = None
 
@@ -48,6 +52,15 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip() or None
         return value
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def upper_log_level(cls, value: object) -> object:
+        """`LOG_LEVEL=info` works too; an unknown level fails here (exit 2), not in `logging` (a traceback)."""
+        if not isinstance(value, str):
+            return value
+        level = value.strip().upper()
+        return _LOG_LEVEL_ALIASES.get(level, level)
 
     # Field validators run before the model is frozen, so they can return a transformed value.
     @field_validator("model_path", "reports_dir")
@@ -69,6 +82,8 @@ class Settings(BaseSettings):
     def resolve_sqlite_path(cls, url: str) -> str:
         """Only relative SQLite URLs are rewritten; other databases (e.g. Postgres) are kept."""
         if not url.startswith(SQLITE_PREFIX):
+            return url
+        if make_url(url).database in (None, "", ":memory:"):  # in-memory: no file to resolve
             return url
         db_path = Path(url.removeprefix(SQLITE_PREFIX))
         if db_path.is_absolute():

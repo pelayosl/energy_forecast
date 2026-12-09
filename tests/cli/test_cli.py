@@ -334,3 +334,17 @@ def test_forecast_ai_provider_down_still_returns_exit_0(trained, fake_weather, m
     report = json.loads((trained / "reports" / "forecast_20260114T23.json").read_text(encoding="utf-8"))
     assert report["provider"] == "mock-fallback"
     assert report["explanation"]
+
+
+def test_forecast_origin_on_the_hour_only_in_another_offset_exits_with_2():
+    """23:00 at +05:30 is 17:30 UTC: rejected by argparse (exit 2), not by the service later (exit 1)."""
+    with pytest.raises(SystemExit) as exit_info:
+        forecast.parse_args(["--origin", "2026-11-07T23:00:00+05:30"])
+
+    assert exit_info.value.code == EXIT_INPUT_ERROR
+
+
+def test_forecast_origin_with_an_offset_is_returned_in_utc():
+    assert forecast.parse_args(["--origin", "2026-11-07T23:30:00+05:30"]).origin == datetime(
+        2026, 11, 7, 18, tzinfo=timezone.utc
+    )
