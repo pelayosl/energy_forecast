@@ -13,6 +13,7 @@ Proyecto III de DSIA (Trabajo Final), construido sobre el Proyecto II.
 | API | https://energy-forecast-api-6n6k.onrender.com (documentación interactiva en `/docs`; endpoints en [API](#api)) |
 | Arquitectura | [`ARCHITECTURE.md`](ARCHITECTURE.md): diagrama del sistema ([imagen](docs/arquitectura_sistema.svg)), flujos y contratos de datos |
 | Proceso | Plan de desarrollo: [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) · uso de IA: [`AI_USAGE.md`](AI_USAGE.md) |
+| Entrega | [`RELEASE.md`](RELEASE.md): versión y problemas conocidos |
 
 ```text
 dsia-dataset (CSV diario) ──► ingest + validación ──► BD (Postgres en Neon / SQLite en local) ──► train (sklearn)
@@ -642,6 +643,13 @@ será mayor que el de la tabla.
 También hay sesgo negativo en las rampas de la mañana (8:00) y de la tarde (19:00-21:00): el modelo se queda
 corto cuando la demanda sube deprisa.
 
+### El día siguiente a un festivo
+
+`is_holiday` describe la hora que se predice, pero los retardos de 24 h y 168 h pueden caer en un festivo o un
+puente y traer su demanda baja a un día laborable. El 9 de diciembre de 2026, tras el puente del 7 y el festivo del 8,
+el modelo previó 30,5 GW a las 09:00 y hubo 36,6 GW; en esas 19 horas el MAE real fue de 2.789 MW, 4,4 veces el de
+test. La vista *Operations* lo muestra (MAE real frente al de test), que es para lo que está.
+
 ## Mejoras posibles
 
 Del producto:
@@ -658,6 +666,8 @@ Del modelo, a partir de las limitaciones anteriores:
 - **Pesos de la radiación según la potencia de autoconsumo instalada** por comunidad en lugar de la población.
   Es más sencillo que la opción anterior, pero también cambia `dsia-dataset`.
 - **Más puntos meteorológicos** en zonas solares sin cubrir (Murcia, Zaragoza, Badajoz, Toledo…).
+- **Saber si el día de cada retardo era festivo** (`lag_24_is_holiday`, `lag_168_is_holiday`), para que el modelo no
+  copie la demanda de un festivo en el día laborable siguiente (ver "El día siguiente a un festivo").
 - **Una feature de tendencia** (año o días desde el inicio), o **más peso a los años recientes** al entrenar
   (`sample_weight`), para recoger el aumento progresivo del autoconsumo.
 
