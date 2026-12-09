@@ -17,7 +17,7 @@ import sys
 import time
 from datetime import date, datetime, timezone
 
-from smoke_test import TIMEOUT_S, WAKE_TIMEOUT_S, CheckFailed, expect_200, urllib_fetch, wake
+from smoke_test import STALE_AFTER, TIMEOUT_S, WAKE_TIMEOUT_S, CheckFailed, expect_200, urllib_fetch, wake
 
 
 STATUS_PATH = "/pipeline/status?kind=forecast&limit=100"  # the API's maximum: every forecast run of a day
@@ -48,8 +48,14 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         # `.get`: an API from before step 6.0b has no `weather_source`, and all its forecasts used Open-Meteo
         latest = expect_200(fetch("GET", "/forecast/latest", None, TIMEOUT_S)) if done else {}
         fallback = latest.get("weather_source") == FALLBACK
+        # `POST /forecast` (no token) stores a forecast for any origin: an old one run today is not today's forecast
+        origin = datetime.fromisoformat(latest["origin"]).astimezone(timezone.utc).date() if done else today
+        stale = today - origin > STALE_AFTER
     except (CheckFailed, OSError, KeyError, TypeError, ValueError) as error:
         print(f"Could not read the API ({error}): run the pipeline")
+        return 1
+    if stale:
+        print(f"The latest stored forecast starts on {origin}, older than {STALE_AFTER.days} days: run the pipeline")
         return 1
     if fallback:
         print(f"Today's forecast ({today}) used last week's weather (Open-Meteo failed): run the pipeline again")

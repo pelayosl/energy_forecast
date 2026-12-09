@@ -125,6 +125,9 @@ def main(argv: list[str] | None = None, http=None, weather_client: WeatherForeca
     try:
         wake(http, base_url, sleep)
         after = last_known_hour(http, base_url)
+        if after < now() - MAX_LAG:
+            raise ApiError(f"the deployed data ends at {after.isoformat()}, more than {MAX_LAG.days} days ago: the run "
+                           "would forecast from there, outside the weather sent. Fix the daily dataset first")
         rows = weather_rows(weather, after, now())
         print(f"Sending {len(rows)} hours of Open-Meteo's forecast from {rows[0]['time_utc']} to {base_url} ...")
         forecast = run_pipeline(http, base_url, token, rows)

@@ -110,7 +110,10 @@ class OpenMeteoForecastClient:
         target = _target_hours(origin, hours)
         self._check_window(target)
         payload = self._request(target)
-        city_frames = self._parse(payload, target)
+        try:
+            city_frames = self._parse(payload, target)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:  # a shape `_parse` does not check itself
+            raise ExternalServiceError(f"Open-Meteo answer could not be read ({type(exc).__name__}: {exc})") from exc
         weights = pd.Series({city: values["weight"] for city, values in CITIES.items()})
         national = sum(frame * (weights[city] / weights.sum()) for city, frame in city_frames.items())
         logger.info("Weather forecast received for %s - %s", target[0].isoformat(), target[-1].isoformat())

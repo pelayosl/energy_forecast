@@ -66,7 +66,7 @@ STATUS_PATH = "/pipeline/status?kind=forecast&limit=100"  # every forecast run o
 
 def test_main_exits_0_when_today_is_done_and_says_so(check, monkeypatch, capsys):
     answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
-               ("GET", "/forecast/latest"): (200, {"weather_source": "open-meteo"})}
+               ("GET", "/forecast/latest"): (200, {"origin": "2026-12-10T00:00:00Z", "weather_source": "open-meteo"})}
     monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
 
     code = check.main(["https://api.example"], today=TODAY)
@@ -78,7 +78,7 @@ def test_main_exits_0_when_today_is_done_and_says_so(check, monkeypatch, capsys)
 def test_a_forecast_made_with_last_weeks_weather_is_retried(check, monkeypatch, capsys):
     # Step 6.0b: the fallback is a safety net; the retry tries to replace it with Open-Meteo's forecast
     answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
-               ("GET", "/forecast/latest"): (200, {"weather_source": "fallback"})}
+               ("GET", "/forecast/latest"): (200, {"origin": "2026-12-10T00:00:00Z", "weather_source": "fallback"})}
     monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
 
     assert check.main(["https://api.example"], today=TODAY) == 1
@@ -88,7 +88,7 @@ def test_a_forecast_made_with_last_weeks_weather_is_retried(check, monkeypatch, 
 def test_a_forecast_with_weather_sent_by_the_operator_is_not_retried(check, monkeypatch):
     # Step 6.0c: `forecast_from_here` replaced the fallback with Open-Meteo's forecast fetched elsewhere
     answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
-               ("GET", "/forecast/latest"): (200, {"weather_source": "provided"})}
+               ("GET", "/forecast/latest"): (200, {"origin": "2026-12-10T00:00:00Z", "weather_source": "provided"})}
     monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
 
     assert check.main(["https://api.example"], today=TODAY) == 0
@@ -101,6 +101,16 @@ def test_an_api_from_before_the_weather_source_counts_as_open_meteo(check, monke
     monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
 
     assert check.main(["https://api.example"], today=TODAY) == 0
+
+
+def test_an_old_forecast_made_today_is_retried(check, monkeypatch, capsys):
+    # `POST /forecast` (no token) can store a forecast for any origin: one from 9 days ago is not today's forecast
+    answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
+               ("GET", "/forecast/latest"): (200, {"origin": "2026-12-01T00:00:00Z", "weather_source": "open-meteo"})}
+    monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
+
+    assert check.main(["https://api.example"], today=TODAY) == 1
+    assert "2026-12-01" in capsys.readouterr().out
 
 
 def test_main_exits_1_when_the_pipeline_must_run(check, monkeypatch, capsys):

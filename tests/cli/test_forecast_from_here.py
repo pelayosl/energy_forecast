@@ -107,6 +107,19 @@ def test_the_window_covers_every_origin_the_run_can_reach_within_the_api_limit(l
         assert start == after  # ... and from the last hour the API knows (no new data)
 
 
+def test_deployed_data_older_than_the_window_stops_before_calling_open_meteo(token, weather, capsys):
+    # The run could not reach a recent origin: the API would answer 422 after a whole ingest, every time
+    stale = {**answers(), ("GET", "/history"): (200, {"start": "2026-11-20T00:00:00Z", "end": "2026-12-02T23:00:00Z",
+                                                      "hours": []})}
+    http = FakeHttp(stale)
+
+    assert run_cli(http, weather) == EXIT_FAILURE
+
+    assert weather.origins == []
+    assert ("POST", "/pipeline/run") not in [(m, p) for m, p, _ in http.calls]
+    assert "2026-12-02" in capsys.readouterr().err
+
+
 def test_open_meteo_refusing_the_hours_exits_1_with_a_message(token, capsys):
     http = FakeHttp(answers())
     out_of_range = FakeWeatherForecastClient(error=OriginOutOfRangeError("Open-Meteo only serves the last 92 days"))
