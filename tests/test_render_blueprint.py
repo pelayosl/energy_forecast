@@ -9,7 +9,7 @@ import yaml
 from energy_forecast.config import PROJECT_DIR, Settings
 
 BLUEPRINT = PROJECT_DIR / "render.yaml"
-SECRETS = {"NVIDIA_API_KEY", "PIPELINE_TOKEN"}
+SECRETS = {"NVIDIA_API_KEY", "PIPELINE_TOKEN", "DATABASE_URL"}
 KNOWN_VARS = {name.upper() for name in Settings.model_fields} | {"API_URL"}
 
 
@@ -70,3 +70,8 @@ def test_the_dashboard_starts_with_the_rehearsed_command_and_asks_for_the_api_ur
     # A free service can't receive private-network traffic and a Blueprint can't reference a public URL,
     # so API_URL is the API's public URL, set once the API exists
     assert env(dashboard)["API_URL"].get("sync") is False
+
+
+def test_the_api_keeps_its_data_in_an_external_database(api):
+    # The free plan's disk is wiped on every restart and sleep (step 5.4b): DATABASE_URL must be set, as a secret
+    assert env(api)["DATABASE_URL"].get("sync") is False

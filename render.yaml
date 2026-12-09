@@ -3,9 +3,9 @@
 # from .python-version (3.12, latest patch). Secrets never have a value here: Render asks for them (`sync: false`)
 # or generates them (`generateValue`).
 #
-# Free plan: 512 MB, sleeps after 15 min without traffic (~1 min to wake up), ephemeral disk. The build downloads
-# the dataset and trains the model, so every deploy starts from a working state; what the API writes afterwards
-# (forecasts, pipeline runs, newer data from the daily run) is lost when the instance restarts or sleeps.
+# Free plan: 512 MB, sleeps after 15 min without traffic (~1 min to wake up), ephemeral disk. The database is a
+# free Neon Postgres (DATABASE_URL, step 5.4b), so forecasts, pipeline runs and newer data survive restarts and
+# sleeps; the build upserts the published CSV into it (idempotent) and trains the model, which lives on the disk.
 
 services:
   - type: web
@@ -21,6 +21,8 @@ services:
     envVars:
       - key: DATASET_PATH   # the CSV dsia-dataset publishes daily (D2)
         value: https://github.com/pelayosl/dsia-dataset/releases/download/dataset-latest/energy_weather_es_hourly.csv
+      - key: DATABASE_URL   # Neon Postgres (step 5.4b): data, forecasts and runs survive restarts and sleeps
+        sync: false         # secret (has the password): entered in the Render Dashboard
       - key: AI_PROVIDER
         value: nvidia       # decided by the user; `mock` needs no key
       - key: NVIDIA_API_KEY

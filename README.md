@@ -419,6 +419,16 @@ versionada, sin red. Las llamadas reales a Open-Meteo y NVIDIA solo se prueban e
 
 ## Limitaciones conocidas
 
+### Despliegue en planes gratuitos
+
+- **Render duerme el servicio** tras 15 min sin tráfico: la primera petición tarda ~1 min (el smoke test y el workflow
+  diario esperan hasta 5 min). Antes de una demo, abrir el dashboard un par de minutos antes.
+- **Open-Meteo limita por IP** y las IP de salida de Render son compartidas: a ratos responde 429. La API lo devuelve
+  en el momento como 502 con el motivo de Open-Meteo (antes se quedaba esperando el `Retry-After`); basta con
+  reintentar más tarde. Si coincide con la ejecución diaria, el job de Actions sale en rojo y se puede relanzar a mano.
+- **Datos persistentes en Neon** (Postgres gratuito): previsiones, ejecuciones y datos nuevos sobreviven a reinicios y
+  a que el servicio se duerma. El modelo vive en el disco efímero y se reentrena en cada despliegue (versión nueva).
+
 ### Mayor error a mediodía (autoconsumo solar y radiación agregada)
 
 El MAE por hora del modelo final (`mae_by_hour` en `reports/metrics.json`) no es uniforme: es mínimo de madrugada

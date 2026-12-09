@@ -351,8 +351,13 @@ entrenamiento y test, y `features`. `IngestionReport` resume una ingesta (`rows_
 
 ### 4.5 Base de datos
 
-SQLite (definida en `infrastructure/db.py` con SQLAlchemy). En el P. III puede pasar a Postgres sin tocar más que la
-infraestructura.
+Definida en `infrastructure/db.py` con SQLAlchemy Core; el motor sale de `DATABASE_URL`. En local, **SQLite**; en
+el despliegue, **Postgres en Neon** (plan gratuito permanente; paso 5.4b), porque el disco del plan gratuito de Render
+se borra en cada reinicio y cada vez que el servicio se duerme. El cambio solo tocó la infraestructura:
+`create_db_engine` usa psycopg 3 para las URL `postgresql://` / `postgres://`, comprueba cada conexión antes de usarla
+(`pool_pre_ping`: Neon se suspende tras 5 min sin uso) y usa *pools* pequeños. Los mismos tests de contrato de los
+repositorios corren contra SQLite y contra un Postgres real (`TEST_DATABASE_URL`; job `postgres` del CI). El modelo
+(`model.joblib`) sigue en disco: cada despliegue lo reentrena en el build.
 
 | Tabla | Columnas | Escribe | Lee |
 |---|---|---|---|
