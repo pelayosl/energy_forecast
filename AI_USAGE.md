@@ -342,3 +342,15 @@
 - Verificación: 879 passed; ensayo real: rollback en 51 s sin build (`0.1.0` en `/health`), vuelta a `0.9.0rc1` con
   *Deploy latest commit* (reactivar el auto-deploy no desplegaba, al contrario que la documentación); el
   `POST /forecast` falló por la cuota diaria de Open-Meteo agotada en la IP compartida de Render.
+
+### 6.0 — Solo previsiones guardadas (cuota de Open-Meteo)
+- Hecho: el dashboard ya no lanza previsiones (queda "Regenerate explanation"); el smoke test lee
+  `GET /forecast/latest`; `daily-pipeline` se reintenta a las 08:00 UTC si ese día no hay previsión correcta
+  (`scripts/forecast_ran_today.py`); el bootstrap de Docker guarda una previsión.
+- Decisiones del usuario: propuso quitar la predicción manual; aceptó el smoke de solo lectura (deshace su elección de
+  5.3) y el reintento.
+- Review (6): corregidos todos: el reintento mira todas las previsiones del día (un fallo posterior no anula la de las
+  05:00), aviso si la previsión guardada tiene más de 2 días, textos del dashboard y de `smoke.yml`, y la llamada de
+  pago del bootstrap de Docker documentada.
+- Verificación: 895 passed; `Smoke OK` contra Render con la cuota de Open-Meteo agotada (antes fallaba); compose desde
+  cero con previsión guardada y solo el botón de explicación.
