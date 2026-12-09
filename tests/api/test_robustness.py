@@ -136,6 +136,7 @@ def test_explain_works_again_when_the_provider_recovers(make_client):
     ],
     ids=["down", "timeout", "origin-out-of-range"],
 )
+@pytest.mark.usefixtures("no_weather_fallback")  # step 6.0b: these errors only reach the client without it
 def test_forecast_weather_failures(make_client, predictions, error, status_code, code):
     response = make_client(None, FakeWeatherForecastClient(error=error)).post("/forecast", json={})
 

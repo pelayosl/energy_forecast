@@ -18,6 +18,7 @@ PREDICTIONS_TABLE = "predictions"
 PIPELINE_RUNS_TABLE = "pipeline_runs"
 FORECASTS_TABLE = "forecasts"
 FORECAST_SUMMARIES_TABLE = "forecast_summaries"
+FORECAST_WEATHER_SOURCES_TABLE = "forecast_weather_sources"
 REJECTED_OBSERVATIONS_TABLE = "rejected_observations"
 
 metadata = MetaData()
@@ -67,6 +68,15 @@ forecast_summaries = Table(
     metadata,
     Column("run_id", String(32), primary_key=True),
     Column("summary", Text, nullable=False),
+)
+
+# Where each forecast's weather came from (step 6.0b): "open-meteo", "fallback" (the observed weather of a week
+# earlier) or "provided" (sent with `POST /pipeline/run`, step 6.0c). Its own table for the same reason as `forecast_summaries`; runs saved before 6.0b have no row.
+forecast_weather_sources = Table(
+    FORECAST_WEATHER_SOURCES_TABLE,
+    metadata,
+    Column("run_id", String(32), primary_key=True),
+    Column("weather_source", String(16), nullable=False),
 )
 
 # Quarantine (step 4.4): the rows an ingestion rejected, as they came from the source. Append-only: each ingest

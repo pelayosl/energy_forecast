@@ -92,7 +92,10 @@ class ApiClient:
             raise
 
     def forecast(self, origin: datetime | None = None, explain: bool = True) -> Forecast:
-        """Runs a new forecast (default origin: the last hour with known demand) and stores it."""
+        """Runs a new forecast (default origin: the last hour with known demand) and stores it.
+
+        Not used by the pages since step 6.0 (they only read stored forecasts: Open-Meteo limits Render's shared IP);
+        kept for the tests, which store a forecast through the real API before opening the app."""
         body: dict[str, Any] = {"explain": explain}
         if origin is not None:
             body["origin"] = _iso(origin)

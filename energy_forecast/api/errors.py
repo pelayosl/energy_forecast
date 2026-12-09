@@ -39,13 +39,16 @@ _HTTP_ERROR_CODES = {404: "not_found", 405: "method_not_allowed"}
 
 
 class AppError(Exception):
-    """Error raised by the API layer itself (e.g. 404 nothing stored yet, 401 bad token, 409 run in progress)."""
+    """Error raised by the API layer itself (e.g. 404 nothing stored yet, 401 bad token, 429 rate limited)."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self, status_code: int, code: str, message: str, headers: dict[str, str] | None = None
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
 
 
 @dataclass(frozen=True)
@@ -97,7 +100,7 @@ async def _domain_error_handler(request: Request, exc: Exception) -> JSONRespons
 
 
 async def _app_error_handler(request: Request, exc: AppError) -> JSONResponse:
-    return error_response(request_id_of(request), exc.status_code, exc.code, exc.message)
+    return error_response(request_id_of(request), exc.status_code, exc.code, exc.message, headers=exc.headers)
 
 
 async def _request_validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:

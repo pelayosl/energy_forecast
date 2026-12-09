@@ -46,10 +46,11 @@ def test_the_api_and_the_dashboard_start_exactly_as_on_render(compose, render_co
 
 
 def test_the_bootstrap_runs_once_before_the_api_and_the_dashboard_waits_for_a_healthy_api(compose):
-    # Retrains like every Render build (no model trained by older code); a model from an earlier `up` keeps the
-    # fallback usable offline
+    # Retrains like every Render build (no model trained by older code) and stores a forecast, which the dashboard
+    # only shows (6.0); a model from an earlier `up` keeps the fallback usable offline
     assert compose["bootstrap"]["command"] == (
-        'sh -c "python -m energy_forecast.cli.bootstrap_data --retrain || test -f models/model.joblib"')
+        'sh -c "(python -m energy_forecast.cli.bootstrap_data --retrain && python -m energy_forecast.cli.forecast)'
+        ' || test -f models/model.joblib"')
     assert compose["bootstrap"]["restart"] == "no"
     assert compose["api"]["depends_on"]["bootstrap"]["condition"] == "service_completed_successfully"
     assert compose["dashboard"]["depends_on"]["api"]["condition"] == "service_healthy"

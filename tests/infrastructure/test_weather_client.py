@@ -202,6 +202,21 @@ def test_null_values_raise():
         client.next_hours(ORIGIN)
 
 
+@pytest.mark.parametrize("change", [
+    lambda payload: payload[0]["hourly"].update(time=["2026-11-13 10h"] * HORIZON_HOURS),   # unknown time format
+    lambda payload: payload[2]["hourly"].update(temperature_2m=["warm"] * HORIZON_HOURS),  # not a number
+    lambda payload: payload[3].update(hourly="nothing"),                                   # not an object
+], ids=["time-format", "not-a-number", "not-an-object"])
+def test_a_malformed_answer_is_an_external_service_error(change):
+    # Step 6.0b: any answer the client cannot read must reach the fallback, not end the run with a 500
+    payload = full_payload()
+    change(payload)
+    client, _ = client_with(FakeResponse(payload))
+
+    with pytest.raises(ExternalServiceError):
+        client.next_hours(ORIGIN)
+
+
 @pytest.mark.parametrize(
     "origin",
     [datetime(2026, 11, 12, 0, 0), ORIGIN + timedelta(minutes=30)],

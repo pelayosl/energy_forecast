@@ -71,6 +71,11 @@ def _ai_client(settings: Settings, ai_status: AIStatusRecorder | None) -> AIClie
     return client if ai_status is None else RecordingAIClient(client, ai_status)
 
 
+def build_weather_client() -> OpenMeteoForecastClient:
+    """Open-Meteo's forecast, for `forecast_from_here` (step 6.0c), which has no settings nor database."""
+    return OpenMeteoForecastClient()
+
+
 def build_forecast_service(settings: Settings, ai_status: AIStatusRecorder | None = None) -> ForecastService:
     """SQL repositories + `OpenMeteoForecastClient` + `JoblibModelStore` + `get_client(settings)`; with
     `ai_status` (the API), every AI call outcome is recorded there for `/health`."""

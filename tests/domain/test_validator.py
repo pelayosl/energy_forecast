@@ -191,3 +191,13 @@ def test_real_sample_matches_documented_quality():
     assert rejected.empty
     assert len(observations) == len(raw)
     assert observations["load_mw"].isna().sum() == 37
+
+
+def test_time_off_the_hour_is_rejected(hourly_observations):
+    """One row at :30 would move the whole hourly grid of the features (`asfreq`) and every lag would be NaN."""
+    hourly_observations.loc[TARGET_ROW, "time_utc"] = "2019-01-01T00:30:00Z"
+
+    observations, rejected = validate_observations(hourly_observations)
+
+    assert rejected.loc[TARGET_ROW, REJECTION_REASON_COLUMN] == "off_hour_time_utc"
+    assert (observations["time_utc"] == observations["time_utc"].dt.floor("h")).all()

@@ -2,36 +2,77 @@
 
 [![ci](https://github.com/pelayosl/energy_forecast/actions/workflows/ci.yml/badge.svg)](https://github.com/pelayosl/energy_forecast/actions/workflows/ci.yml)
 
-Proyecto III de DSIA (Trabajo Final), construido sobre la base del Proyecto II. Arquitectura:
-[`ARCHITECTURE.md`](ARCHITECTURE.md) · plan de desarrollo: [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md).
+Previsión de la **demanda eléctrica horaria de España para las próximas 24 horas**, publicada cada mañana sin
+intervención manual y explicada en lenguaje natural, para quien opera la red o ajusta sus compras de energía durante
+el día.
+Proyecto III de DSIA (Trabajo Final), construido sobre el Proyecto II.
 
-Recorrido del proyecto:
+| | |
+|---|---|
+| Dashboard | https://energy-forecast-dashboard-6n6k.onrender.com (la primera visita tarda ~1 min: Render despierta el servicio) |
+| API | https://energy-forecast-api-6n6k.onrender.com (documentación interactiva en `/docs`; endpoints en [API](#api)) |
+| Arquitectura | [`ARCHITECTURE.md`](ARCHITECTURE.md): diagrama del sistema ([imagen](docs/arquitectura_sistema.svg)), flujos y contratos de datos |
+| Proceso | Plan de desarrollo: [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) · uso de IA: [`AI_USAGE.md`](AI_USAGE.md) |
+| Entrega | [`RELEASE.md`](RELEASE.md): versión y problemas conocidos |
 
 ```text
-dsia-dataset (CSV) ──► ingest ──► SQLite ──► train (sklearn) ──► models/model.joblib + reports/metrics.json
-                                    │                                      │
-                                    └──────────► forecast ◄────────────────┘
-                                                  │  + previsión meteo (Open-Meteo)
-                                                  │  + explicación (mock | NVIDIA API Catalog)
-                                                  ▼
-                                    reports/forecast_<fecha>.json
+dsia-dataset (CSV diario) ──► ingest + validación ──► BD (Postgres en Neon / SQLite en local) ──► train (sklearn)
+      ──► forecast (+ tiempo previsto de Open-Meteo, + explicación de un LLM) ──► API FastAPI ──► dashboard Streamlit
+      Cada día a las 05:00 UTC lo lanza GitHub Actions (POST /pipeline/run); filas rechazadas en cuarentena.
 ```
 
+## Inicio rápido
+
+Con Python 3.12, desde un clon limpio y **sin ninguna clave** (la IA es un mock y el CSV se descarga de la
+release pública de `dsia-dataset`):
+
+```bash
+python -m venv .venv
+source .venv/bin/activate                             # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                                  # valores seguros por defecto; no hay que tocar nada
+python -m energy_forecast.cli.bootstrap_data          # descarga y valida el CSV, carga la BD y entrena (< 1 min)
+```
+
+Después, para ver el producto (la API y el dashboard en dos terminales):
+
+```bash
+python -m energy_forecast.cli.forecast                # 24 predicciones + explicación → reports/forecast_<origen>.json
+python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log   # API en http://localhost:8000/docs
+python -m streamlit run dashboard/app.py              # dashboard en http://localhost:8501
+```
+
+Comprobado en un clon limpio (2026-12-09, Python 3.12): `bootstrap_data` en 17 s, `Smoke OK` contra esa API y el
+dashboard cargado sin errores. Con Docker basta un comando: `docker compose up --build -d --wait` (ver [Con Docker](#api-y-dashboard)). Los detalles
+de cada paso están en [Cómo ejecutar](#cómo-ejecutar).
+
 ---
-## Dominio y motivación
+## Valor de negocio
 
 El sistema predice la **demanda eléctrica horaria de España (MW) para las próximas 24 horas**.
 
-- **Operación de la red.** El operador del sistema tiene que casar generación y demanda en cada instante. Saber con un
-  día de antelación cuánta demanda habrá en cada hora permite programar qué centrales arrancan, cuánta reserva se
-  necesita y cuándo llegan las rampas de la mañana y de la tarde.
-- **Mercado diario.** Comercializadoras y generadores pujan el día anterior, hora a hora, en el mercado diario de
-  electricidad. Un error en la previsión de demanda se paga después en los mercados de ajuste, más caros.
+- **Operación de la red.** El operador del sistema tiene que casar generación y demanda en cada instante. Saber con
+  unas horas de antelación cuánta demanda habrá en cada hora del día permite ajustar la reserva y prepararse para las
+  rampas de la mañana y de la tarde.
+- **Intradiarios y desvíos.** Lo comprado el día anterior en el mercado diario se corrige hora a hora en los mercados
+  intradiarios; lo que no se corrige se paga como desvío en los mercados de ajuste, más caros. Una buena previsión del
+  día en curso reduce esos desvíos.
 - **Por qué es un buen problema de ML.** La demanda tiene patrones claros (hora del día, día de la semana, festivos,
   temperatura) pero también ruido y cambios de tendencia (autoconsumo solar, COVID, el apagón de abril de 2025), con
   datos abiertos de varios años.
 
-Un horizonte de 24 h es el del mercado diario y permite una estrategia directa con un único modelo (ver "Modelo").
+**Qué decisión apoya.** A las 05:00 UTC (06:00-07:00 en España) la previsión ya está guardada. Cubre las 24 horas
+siguientes a la última hora con demanda publicada, que llega con unas horas de retraso: en la práctica, **el día en
+curso**. El dashboard muestra la demanda prevista hora a hora, el pico y el valle, cuánto cambia frente a la misma
+franja de la semana anterior y un texto que lo explica (festivo, temperatura, fin de semana). Con eso, un operador
+ajusta la reserva y se prepara para las rampas, y una comercializadora corrige en los intradiarios lo que compró el
+día anterior. No sirve para pujar en el mercado diario de mañana, que cierra a las 12:00 y necesita las horas del día
+siguiente: para eso haría falta un horizonte de unas 48 h (ver [Mejoras posibles](#mejoras-posibles)). El modelo se equivoca de media **640 MW (2,3 %)** en 2026, un
+55 % menos que repetir la semana anterior (ver [Métricas](#métricas)); el dashboard enseña además el error real de
+los últimos días y avisa de deriva o de que el tiempo previsto no estaba disponible, para saber cuánto fiarse de la
+previsión de hoy.
+
+Un horizonte de 24 h desde la última hora conocida permite una estrategia directa con un único modelo (ver "Modelo").
 El Proyecto II construyó el núcleo (datos, modelo, previsión y explicación); el Proyecto III añade la API, el
 dashboard, la monitorización y el despliegue.
 
@@ -228,8 +269,9 @@ python -m energy_forecast.cli.train      # BD → 3 modelos → models/model.job
 | `bootstrap_data` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`), `--retrain` (entrena aunque ya haya modelo). No predice: el build no depende de Open-Meteo | `0` ok · `2` configuración inválida · si no, el código del primer paso que falle |
 | `ingest` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`) | `0` ok · `2` fichero inexistente o schema inválido · `1` error inesperado |
 | `train` | `--tune` (búsqueda de hiperparámetros, más lenta) | `0` ok · `2` sin datos suficientes para train/validación/test · `1` error inesperado |
-| `forecast` | `--origin 2026-10-11T19:00:00+00:00` (por defecto, la última hora con demanda), `--no-explain` | `0` ok · `2` sin modelo, sin historia suficiente u origen inválido · `1` Open-Meteo caído o error inesperado |
+| `forecast` | `--origin 2026-10-11T19:00:00+00:00` (por defecto, la última hora con demanda), `--no-explain` | `0` ok (también con Open-Meteo caído: usa el tiempo de una semana antes, paso 6.0b) · `2` sin modelo, sin historia suficiente u origen inválido · `1` Open-Meteo caído sin tiempo de respaldo, o error inesperado |
 | `pipeline` | `--train auto\|always\|never`, `--no-explain` (ver "Automatización") | `0` ok · el código del primer paso que falle |
+| `forecast_from_here` | `URL` de la API desplegada; `PIPELINE_TOKEN` en el entorno (paso 6.0c, ver "Limitaciones conocidas") | `0` ok · `2` sin `PIPELINE_TOKEN` · `1` la API, u Open-Meteo desde aquí, falló |
 
 Todos aceptan `--log-file RUTA` (copia del log en un fichero) y `-v` (nivel `DEBUG`). Cada ejecución queda registrada
 en la tabla `pipeline_runs` (tipo, estado, filas y error). Las filas que la ingesta rechaza quedan en cuarentena en
@@ -262,7 +304,7 @@ del dataset (~20 s, 69 568 filas, HGB con MAE de test 635 MW), los dos comandos 
 **Smoke test.** [`scripts/smoke_test.py`](scripts/smoke_test.py) dice si un despliegue es usable (solo biblioteca
 estándar: no hace falta instalar el proyecto). Espera a que `/health` responda (hasta 5 min, como `trigger_pipeline.sh`: una
 instancia gratuita de Render tarda en despertar), exige que los checks `model` y `database` estén en `ok` (los demás `degraded` salen
-como aviso), pide un `POST /forecast` y comprueba su contrato (24 horas consecutivas desde `origin` + 1 h) y lee
+como aviso), lee la última previsión guardada (`GET /forecast/latest`) y comprueba su contrato (24 horas consecutivas desde `origin` + 1 h) y lee
 `/metrics`. Cada línea lleva el `request_id` de la llamada para buscarla en el log de la API. Exit code `0` = usable,
 `1` = algún check falla, `2` = uso incorrecto. Una redirección (p. ej. `http://` → `https://`) no se
 sigue: se informa con su destino, para usar esa URL. En Actions, el workflow manual `smoke` lo lanza contra la variable
@@ -277,8 +319,9 @@ PASS metrics: 0 verified hours in 7 days, test MAE 635 MW, drift None (request_i
 Smoke OK
 ```
 
-El `POST /forecast` guarda una previsión (la que necesita un despliegue recién hecho) y, con `AI_PROVIDER=nvidia`,
-hace una llamada de pago a la IA.
+Solo lee: no llama a Open-Meteo (que limita por día la IP compartida de Render) ni a la IA de pago (paso 6.0; hasta
+el 5.6 hacía un `POST /forecast`). Sin ninguna previsión guardada falla con 404: en un despliegue con la base de datos
+vacía, lanzar antes `daily-pipeline` a mano.
 
 **Con Docker (alternativa local al despliegue).** Si Render falla, el mismo producto arranca con un solo comando
 ([`docker-compose.yml`](docker-compose.yml), una imagen [`Dockerfile`](Dockerfile) con Python 3.12 y los mismos
@@ -291,8 +334,10 @@ docker compose down                    # conserva datos y modelo (volúmenes); `
 ```
 
 - Un servicio `bootstrap` se ejecuta una vez antes de la API: ingiere el CSV publicado y reentrena, como cada build
-  de Render, para que un cambio de código no use un modelo entrenado con el código anterior. Sin red (p. ej. una demo
-  offline), si ya hay un modelo de un `up` anterior, la API arranca con los datos y el modelo de los volúmenes.
+  de Render, para que un cambio de código no use un modelo entrenado con el código anterior, y guarda una previsión
+  (el dashboard solo muestra previsiones; en Render la hace la ejecución diaria); con `AI_PROVIDER=nvidia` en `.env`,
+  eso es una llamada de pago a la IA en cada `up`. Sin red (p. ej. una demo offline),
+  si ya hay un modelo de un `up` anterior, la API arranca con los datos y el modelo de los volúmenes.
 - Datos (SQLite), modelo e informes viven en volúmenes con nombre. El compose también fija `MODEL_PATH` y
   `REPORTS_DIR` a esos volúmenes.
 - `.env` es opcional y se lee al arrancar, nunca se copia a la imagen (`.dockerignore`): con él, por ejemplo,
@@ -304,8 +349,9 @@ Ensayo (2026-12-09, desde cero): todo arriba y sano en ~2 min, incluida la image
 dashboard sin errores contra la API del compose; tras `down` + `up` sigue la última previsión.
 
 El dashboard solo habla HTTP con la API de `API_URL` (por defecto `http://localhost:8000`); ver
-[`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (previsión de 24 h, picos, comparación con
-la semana anterior, explicación IA e histórico) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del
+[`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (la previsión de 24 h que guarda la
+ejecución diaria, picos, comparación con la semana anterior, explicación IA, que se puede regenerar, e histórico; el
+dashboard no lanza previsiones, paso 6.0) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del
 pipeline, ficha del modelo y llamadas fallidas con su `request_id`).
 
 **Prueba de que el dashboard usa el backend real.** Cada llamada del dashboard lleva su propio `X-Request-ID` y el
@@ -367,7 +413,10 @@ tienen papeles distintos: el CI comprueba el código en cada push; cron ejecuta 
 
 **Desplegado: GitHub Actions + `POST /pipeline/run`.** En Render no hay cron gratuito ni terminal, así que la corrida
 diaria la lanza [`.github/workflows/daily-pipeline.yml`](.github/workflows/daily-pipeline.yml) (05:00 UTC, y a mano
-con *Run workflow*): llama a la API desplegada con [`scripts/trigger_pipeline.sh`](scripts/trigger_pipeline.sh), que
+con *Run workflow*; a las 08:00 UTC se reintenta solo si ese día no hay una previsión correcta hecha con el tiempo
+de Open-Meteo, comprobado con
+[`scripts/forecast_ran_today.py`](scripts/forecast_ran_today.py), porque Open-Meteo puede agotar la cuota diaria de la
+IP de Render): llama a la API desplegada con [`scripts/trigger_pipeline.sh`](scripts/trigger_pipeline.sh), que
 primero la despierta con `GET /health` y luego hace un único `POST /pipeline/run` con `Authorization: Bearer
 <PIPELINE_TOKEN>`. La API ejecuta el mismo `PipelineService` que el CLI y **espera a que termine**, así que el job sale
 en rojo si la corrida falla (con el `request_id` para buscarla en los logs) y la corrida queda en
@@ -390,8 +439,9 @@ PIPELINE_TOKEN=... bash scripts/trigger_pipeline.sh http://127.0.0.1:8000 '{"exp
 ### Ejemplo de salida
 
 `reports/forecast_<origen en UTC>.json` sigue el contrato de salida de [`ARCHITECTURE.md`](ARCHITECTURE.md) (§4.2), con la misma
-forma que tendrá la respuesta de `/forecast` en el Proyecto III. Ejemplo real con el proveedor NVIDIA (recortado a 3 de
-las 24 predicciones):
+forma que las respuestas de `POST /forecast` y `GET /forecast/latest`. Ejemplo real con el proveedor NVIDIA (del
+Proyecto II, recortado a 3 de las 24 predicciones; desde el paso 6.0b la previsión incluye además `weather_source`,
+de dónde salió el tiempo):
 
 ```json
 {
@@ -413,6 +463,29 @@ cifras. Con `--no-explain`, los tres campos son `null`. El CLI imprime además l
 
 Los informes `forecast_*.json` no se versionan: se regeneran con cada ejecución.
 
+## API
+
+FastAPI, con documentación interactiva en `/docs` (local: http://localhost:8000/docs; desplegada:
+https://energy-forecast-api-6n6k.onrender.com/docs). Las respuestas son los contratos de
+[`ARCHITECTURE.md`](ARCHITECTURE.md) §4.2.
+
+| Endpoint | Qué devuelve o hace | Quién lo usa |
+|---|---|---|
+| `GET /health` | Estado del servicio (siempre 200): versión y checks de modelo, BD, última ejecución, proveedor IA y deriva | Render, smoke test, vista *Operations* |
+| `GET /forecast/latest` | La última previsión guardada: 24 horas, explicación, `provider`, `weather_source`; 404 si no hay ninguna | Vista *Forecast* |
+| `GET /history?start&end` | Demanda real y prevista por hora (ventana de hasta 31 días) | Vista *Forecast* |
+| `GET /metrics?days=7` | Error real (MAE) de las previsiones frente a la demanda conocida y aviso de deriva | Vista *Operations* |
+| `GET /model` | Versión, métricas de test y MAE por hora del modelo guardado | Vista *Operations* |
+| `GET /pipeline/status?kind&limit` | Últimas ejecuciones de ingesta, entrenamiento y previsión, con filas rechazadas | Vista *Operations*, reintento de las 08:00 |
+| `POST /forecast` | Hace una previsión nueva (llama a Open-Meteo y a la IA) y la guarda | Pruebas y `/docs`; el dashboard no la usa |
+| `POST /explain` | Explicación nueva de una previsión guardada (solo llama a la IA) | Botón *Regenerate explanation* |
+| `POST /pipeline/run` | Con `Authorization: Bearer <PIPELINE_TOKEN>`: ingesta → entrenamiento si falta modelo → previsión; acepta `weather` (paso 6.0c) | GitHub Actions `daily-pipeline`, `forecast_from_here` |
+
+Todos los errores tienen el mismo cuerpo, `{"error": {"code", "message", "request_id"}}`, con el `request_id` también
+en la cabecera `X-Request-ID` y en el log de la API; los datos inválidos son 422 y los fallos de un servicio externo
+502/504. `POST /forecast` y `POST /explain` no piden token y comparten un límite de 6 llamadas por minuto (429
+`rate_limited`, con `Retry-After`), porque cada una puede gastar una llamada a la IA de pago (tabla completa en [`ARCHITECTURE.md`](ARCHITECTURE.md) §4.2).
+
 ## Despliegue
 
 Render, plan gratuito, región Frankfurt. Todo está declarado en el Blueprint [`render.yaml`](render.yaml).
@@ -421,13 +494,13 @@ Render, plan gratuito, región Frankfurt. Todo está declarado en el Blueprint [
 |---|---|
 | API | https://energy-forecast-api-6n6k.onrender.com (`/docs`, `/health`) |
 | Dashboard | https://energy-forecast-dashboard-6n6k.onrender.com |
-| Versión | `0.9.0rc1` (tag `v0.9.0-rc1`); la devuelve `/health` en `version` |
-| Rama desplegada | la del Blueprint (`phase5/deploy` hasta fusionar la fase 5; después `main`): cada commit en ella se despliega solo |
+| Versión | `1.0.0` (tag `v1.0.0`; candidata anterior `0.9.0rc1`); la devuelve `/health` en `version` |
+| Rama desplegada | `main` (la del Blueprint): cada merge en ella se despliega solo; las ramas de fase no |
 | Build (API) | `pip install -r requirements.txt && python -m energy_forecast.cli.bootstrap_data`: ingiere el CSV publicado en Neon (sin duplicar) y entrena el modelo |
 | Arranque | los comandos de [API y dashboard](#api-y-dashboard) con `--host 0.0.0.0 --port $PORT` |
 | Base de datos | Postgres en Neon (`DATABASE_URL`); el modelo vive en el disco efímero y se reentrena en cada build |
 | Smoke | `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com`, o el workflow manual `smoke` |
-| Ejecución diaria | workflow `daily-pipeline` (05:00 UTC) → `POST /pipeline/run` con `PIPELINE_TOKEN` |
+| Ejecución diaria | workflow `daily-pipeline` (05:00 UTC, reintento a las 08:00 si falló) → `POST /pipeline/run` con `PIPELINE_TOKEN` |
 
 **Variables.** Las que no son secretas tienen su valor en `render.yaml` (`DATASET_PATH`, `AI_PROVIDER=nvidia`,
 `LOG_LEVEL`). Las secretas nunca están en el repositorio:
@@ -444,10 +517,10 @@ En GitHub, además, la variable `PROD_URL` (la URL de la API) la usan `daily-pip
    tabla (un test comprueba que coinciden).
 2. Hacer commit y push a la rama desplegada: Render construye y despliega solo.
 3. Crear y subir el tag: `v` + la versión, con `rcN` escrito `-rcN` (`0.9.0rc1` → `v0.9.0-rc1`, `1.0.0` → `v1.0.0`):
-   `git tag v0.9.0-rc1 && git push origin v0.9.0-rc1`.
+   `git tag v1.0.0 && git push origin v1.0.0`.
 4. Cuando el despliegue esté *Live* en Render, pasar el smoke test con la versión esperada; falla si sigue en marcha la
    anterior (Render la mantiene mientras construye la nueva):
-   `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com --expect-version 0.9.0rc1`.
+   `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com --expect-version 1.0.0`.
 
 **Volver atrás (rollback).**
 
@@ -480,9 +553,10 @@ Hoy solo se añaden tablas, nunca se quitan ni se cambian columnas.
 ## Tests
 
 ```bash
-pytest -q                                   # todos, incluidos los de integración
-pytest -q -m "not integration"              # lo que corre en CI
-pytest -q -m "not integration" --cov=energy_forecast --cov-report=term-missing --cov-fail-under=60
+pip install -r requirements-dev.txt         # requirements.txt + pytest y pytest-cov
+pytest -q -m "not integration"              # suite rápida, sin red ni claves: la que corre en CI
+pytest -q                                   # todos, incluidos los de integración (algunos con red)
+pytest -q -m "not integration" --cov=energy_forecast --cov-report=term-missing --cov-fail-under=80   # como el CI
 ```
 
 | Tipo | Qué cubre |
@@ -491,7 +565,10 @@ pytest -q -m "not integration" --cov=energy_forecast --cov-report=term-missing -
 | Modelo sklearn | Carga e inferencia de un modelo pequeño entrenado en un fixture (`small_trained_model` + `JoblibModelStore`) |
 | Servicios | Ingesta, entrenamiento y previsión de extremo a extremo con *fakes* (`tests/fakes.py`) de todos los `Protocol` |
 | Infraestructura | Repositorios SQL sobre SQLite en `tmp_path` (y los mismos tests de contrato contra los *fakes*), CSV, `JoblibModelStore`, Open-Meteo y NVIDIA con clientes HTTP falsos |
-| CLIs | Exit codes y salidas de `ingest`, `train` y `forecast` con la configuración apuntando a `tmp_path`; `pipeline` y `bootstrap_data` con los pasos reales (exit code y ejecuciones registradas en `pipeline_runs` para cada fallo). El orden de los pasos y la política de entrenamiento, en los tests de `PipelineService` |
+| CLIs | Exit codes y salidas de `ingest`, `train` y `forecast` con la configuración apuntando a `tmp_path`; `pipeline` y `bootstrap_data` con los pasos reales (exit code y ejecuciones registradas en `pipeline_runs` para cada fallo); `forecast_from_here` con HTTP y Open-Meteo falsos. El orden de los pasos y la política de entrenamiento, en los tests de `PipelineService` |
+| API | Contrato de cada endpoint con `TestClient` sobre *fakes*: respuestas, cuerpo de error y `request_id`, validaciones 422, token de `/pipeline/run`, robustez ante fallos de Open-Meteo, IA y BD |
+| Dashboard | Las dos vistas con `AppTest` de Streamlit contra la API real en el mismo proceso (sobre *fakes*) o con la API caída; el cliente HTTP contra la app real; que el dashboard no importa nada salvo los contratos |
+| Scripts, workflows y documentación | `smoke_test.py` y `forecast_ran_today.py` sin red; el workflow diario (horarios y reintento de las 08:00); Docker y `render.yaml` con los mismos comandos; versión y tag; el diagrama de `ARCHITECTURE.md` |
 | **Integración** (`-m integration`) | Pipeline completo `ingest → train → forecast` con los CLIs reales sobre la muestra real (`tests/test_integration.py`); validación de la muestra; llamadas reales a Open-Meteo y NVIDIA |
 
 Los tests de integración de Open-Meteo y NVIDIA necesitan red (y `NVIDIA_API_KEY` el segundo, que se salta si no
@@ -499,10 +576,15 @@ está). El del pipeline completo no usa red: sustituye Open-Meteo por un cliente
 partición temporal a la muestra (train abril-octubre de 2025, validación noviembre-diciembre, test 2026). Con solo siete
 meses de entrenamiento no comprueba qué modelo gana, sino que el pipeline funciona y produce 24 predicciones plausibles.
 
-**CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), en cada push a `main` y en cada PR): Python 3.12,
-`AI_PROVIDER=mock`, sin claves. El job `tests` ejecuta `pytest -m "not integration"` con un umbral de cobertura del
-80 % (`--cov-fail-under=80`); el job `integration` ejecuta el pipeline completo y la validación sobre la muestra
-versionada, sin red. Las llamadas reales a Open-Meteo y NVIDIA solo se prueban en local.
+**CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), en cada push a `main` y en cada PR; estado en la
+insignia de arriba): Python 3.12, `AI_PROVIDER=mock`, sin claves. Tres jobs:
+
+- `tests`: `pytest -m "not integration"` con un umbral de cobertura del 80 % (`--cov-fail-under=80`).
+- `postgres`: los tests de contrato de los repositorios y del motor de BD contra un Postgres real (servicio del job),
+  los mismos que corren sobre SQLite.
+- `integration`: el pipeline completo y la validación sobre la muestra versionada, sin red.
+
+Las llamadas reales a Open-Meteo y NVIDIA solo se prueban en local.
 
 ## Limitaciones conocidas
 
@@ -510,11 +592,20 @@ versionada, sin red. Las llamadas reales a Open-Meteo y NVIDIA solo se prueban e
 
 - **Render duerme el servicio** tras 15 min sin tráfico: la primera petición tarda ~1 min (el smoke test y el workflow
   diario esperan hasta 5 min). Antes de una demo, abrir el dashboard un par de minutos antes.
-- **Open-Meteo limita por IP** y las IP de salida de Render son compartidas: a ratos responde 429. La API lo devuelve
-  en el momento como 502 con el motivo de Open-Meteo (antes se quedaba esperando el `Retry-After`); basta con
-  reintentar más tarde. Si coincide con la ejecución diaria, el job de Actions sale en rojo y se puede relanzar a mano.
-  A veces se agota la **cuota diaria** de esa IP (visto el 2026-12-09): entonces `POST /forecast` falla hasta el día
-  siguiente, pero la última previsión guardada (`/forecast/latest`, la que muestra el dashboard) sigue disponible.
+- **Open-Meteo limita por IP** y las IP de salida de Render son compartidas: a ratos responde 429 (el cliente ya no
+  espera el `Retry-After`). A veces se agota la **cuota diaria** de esa IP (visto el 2026-12-09). Por eso (paso 6.0) el dashboard y el smoke
+  test solo leen la previsión guardada, y (paso 6.0b) si Open-Meteo falla la previsión se hace con el **tiempo
+  observado una semana antes**: menos fiable, marcada con `weather_source: "fallback"`, un aviso naranja en el
+  dashboard y una frase en la explicación. La ejecución diaria se reintenta a las 08:00 UTC si la de las 05:00 falló o
+  usó ese tiempo de respaldo; la previsión más nueva sustituye a la anterior. Si el reintento también usa el respaldo,
+  se puede pedir el tiempo **desde otra IP** (paso 6.0c) y rehacer la previsión en el despliegue:
+
+  ```bash
+  export PIPELINE_TOKEN=...   # el mismo valor que el secreto de GitHub; solo en esta shell (PowerShell: $env:PIPELINE_TOKEN = "...")
+  python -m energy_forecast.cli.forecast_from_here https://energy-forecast-api-6n6k.onrender.com
+  ```
+
+  La previsión nueva sale con `weather_source: "provided"` y sustituye a la de respaldo en el dashboard.
 - **Datos persistentes en Neon** (Postgres gratuito): previsiones, ejecuciones y datos nuevos sobreviven a reinicios y
   a que el servicio se duerma. El modelo vive en el disco efímero y se reentrena en cada despliegue (versión nueva).
 
@@ -553,11 +644,22 @@ será mayor que el de la tabla.
 También hay sesgo negativo en las rampas de la mañana (8:00) y de la tarde (19:00-21:00): el modelo se queda
 corto cuando la demanda sube deprisa.
 
-## Qué se ampliará en el Proyecto III
+### El día siguiente a un festivo
 
-API FastAPI (`uvicorn energy_forecast.api.app:create_app --factory --no-access-log`), dashboard, monitorización y despliegue.
+`is_holiday` describe la hora que se predice, pero los retardos de 24 h y 168 h pueden caer en un festivo o un
+puente y traer su demanda baja a un día laborable. El 9 de diciembre de 2026, tras el puente del 7 y el festivo del 8,
+el modelo previó 30,5 GW a las 09:00 y hubo 36,6 GW; en esas 19 horas el MAE real fue de 2.789 MW, 4,4 veces el de
+test. La vista *Operations* lo muestra (MAE real frente al de test), que es para lo que está.
 
-Posibles mejoras del modelo, a partir de las limitaciones anteriores:
+## Mejoras posibles
+
+Del producto:
+
+- **Horizonte de ~48 h**, para que la ejecución de la mañana cubra también el día siguiente y sirva para pujar en el
+  mercado diario (cierra a las 12:00 del día anterior). Requiere lags de al menos 48 h o un modelo por tramo de
+  horizonte, y cambia el contrato de la previsión y el dashboard.
+
+Del modelo, a partir de las limitaciones anteriores:
 
 - **Radiación por ciudad como features separadas** (`shortwave_radiation_sevilla`, `_madrid`…) en lugar de la media
   ponderada, para que el modelo aprenda qué zonas importan. Requiere ampliar el contrato del CSV de `dsia-dataset`
@@ -565,6 +667,8 @@ Posibles mejoras del modelo, a partir de las limitaciones anteriores:
 - **Pesos de la radiación según la potencia de autoconsumo instalada** por comunidad en lugar de la población.
   Es más sencillo que la opción anterior, pero también cambia `dsia-dataset`.
 - **Más puntos meteorológicos** en zonas solares sin cubrir (Murcia, Zaragoza, Badajoz, Toledo…).
+- **Saber si el día de cada retardo era festivo** (`lag_24_is_holiday`, `lag_168_is_holiday`), para que el modelo no
+  copie la demanda de un festivo en el día laborable siguiente (ver "El día siguiente a un festivo").
 - **Una feature de tendencia** (año o días desde el inicio), o **más peso a los años recientes** al entrenar
   (`sample_weight`), para recoger el aumento progresivo del autoconsumo.
 

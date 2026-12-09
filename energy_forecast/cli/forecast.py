@@ -27,7 +27,7 @@ REPORT_TIME_FORMAT = "%Y%m%dT%H"
 
 
 def parse_origin(value: str) -> datetime:
-    """ISO 8601 origin for `--origin`, on the hour; without a timezone it is taken as UTC (as in the database).
+    """ISO 8601 origin for `--origin`, on the hour in UTC; without a timezone it is taken as UTC (as in the database).
 
     An invalid value makes argparse exit with code 2, the same as `EXIT_INPUT_ERROR`.
     """
@@ -35,9 +35,11 @@ def parse_origin(value: str) -> datetime:
         origin = datetime.fromisoformat(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"invalid ISO 8601 datetime: '{value}'") from exc
+    # Checked in UTC: 23:00 at +05:30 is 17:30 UTC, which the service would reject later with exit code 1
+    origin = origin.replace(tzinfo=timezone.utc) if origin.tzinfo is None else origin.astimezone(timezone.utc)
     if (origin.minute, origin.second, origin.microsecond) != (0, 0, 0):
-        raise argparse.ArgumentTypeError(f"the origin must be on the hour: '{value}'")
-    return origin.replace(tzinfo=timezone.utc) if origin.tzinfo is None else origin
+        raise argparse.ArgumentTypeError(f"the origin must be on the hour in UTC: '{value}'")
+    return origin
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

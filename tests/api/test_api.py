@@ -187,7 +187,25 @@ def test_forecast_without_a_model_returns_503(observations, weather):
     assert weather.origins == []
 
 
-def test_weather_service_failure_returns_502(observations, store):
+def test_the_forecast_says_where_its_weather_came_from(client):
+    # Step 6.0b contract: `weather_source` is part of the response
+    assert client.post("/forecast", json={}).json()["weather_source"] == "open-meteo"
+
+
+def test_weather_service_failure_falls_back_to_last_weeks_weather(observations, store):
+    failing_weather = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo answered 429: quota"))
+    service = ForecastService(
+        observations, failing_weather, store, InMemoryPredictionRepository(), InMemoryPipelineRunRepository()
+    )
+
+    response = _client(service).post("/forecast", json={})
+
+    assert response.status_code == 200
+    assert response.json()["weather_source"] == "fallback"
+
+
+@pytest.mark.usefixtures("no_weather_fallback")
+def test_weather_service_failure_without_fallback_returns_502(observations, store):
     failing_weather = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo answered 500: boom"))
     service = ForecastService(
         observations, failing_weather, store, InMemoryPredictionRepository(), InMemoryPipelineRunRepository()

@@ -65,6 +65,18 @@ def test_mock_explanation_contains_the_summary_figures():
     assert "±640 MW" in text
 
 
+def test_mock_explanation_says_when_the_weather_is_last_weeks():
+    # Step 6.0b: Open-Meteo was unavailable, so the reader must know the weather is not a forecast
+    assert "observed weather of a week earlier" in MockClient().explain(make_summary(weather_source="fallback"))
+    assert "week earlier" not in MockClient().explain(make_summary(change_vs_last_week_pct=None))
+
+
+def test_the_prompt_explains_every_weather_source():
+    # Step 6.0c: "provided" is Open-Meteo's forecast fetched elsewhere, not something to warn about
+    for source in ("fallback", "open-meteo", "provided"):
+        assert source in SYSTEM_PROMPT
+
+
 def test_mock_explanation_with_lower_demand_than_last_week():
     assert "2.5% lower" in MockClient().explain(make_summary(change_vs_last_week_pct=-2.5))
 
@@ -311,4 +323,35 @@ def test_nvidia_http_error_includes_the_status_code():
     client, _ = nvidia_client(error=HTTPError("Request ID: abc"))
 
     with pytest.raises(ExternalServiceError, match="HTTP 401"):
+        client.explain(make_summary())
+
+
+class _MalformedInferenceClient:
+    """An answer whose choice has no message: the provider's fault, so it must fall back like any other."""
+
+    def chat_completion(self, **kwargs):
+        return SimpleNamespace(choices=[SimpleNamespace(message=None, finish_reason="stop")])
+
+
+def test_nvidia_malformed_answer_raises_external_service_error():
+    client = NvidiaClient("nvapi-test", "owner/model", inference_client=_MalformedInferenceClient())
+
+    with pytest.raises(ExternalServiceError, match="unexpected answer"):
+        client.explain(make_summary())
+
+
+def test_max_tokens_leaves_room_for_four_sentences():
+    """200 cut off real answers twice on 2026-12-09 (step 6.4)."""
+    assert MAX_TOKENS >= 400
+
+
+class _NoFinishReasonInferenceClient:
+    def chat_completion(self, **kwargs):
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="The peak is at 20:00."))])
+
+
+def test_nvidia_answer_without_finish_reason_raises_external_service_error():
+    client = NvidiaClient("nvapi-test", "owner/model", inference_client=_NoFinishReasonInferenceClient())
+
+    with pytest.raises(ExternalServiceError, match="unexpected answer"):
         client.explain(make_summary())

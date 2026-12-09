@@ -26,6 +26,7 @@ from energy_forecast.domain.schema import (
 from energy_forecast.domain.validator import REJECTION_REASON_COLUMN
 from energy_forecast.infrastructure.db import (
     forecast_summaries,
+    forecast_weather_sources,
     forecasts,
     observations,
     pipeline_runs,
@@ -279,6 +280,10 @@ class SqlPredictionRepository:
                 provider=forecast.provider,
                 ai_model=forecast.ai_model,
             ))
+            if forecast.weather_source is not None:
+                connection.execute(forecast_weather_sources.insert().values(
+                    run_id=run_id, weather_source=forecast.weather_source
+                ))
             if summary is not None:
                 connection.execute(forecast_summaries.insert().values(
                     run_id=run_id, summary=summary.model_dump_json()
@@ -313,9 +318,10 @@ class SqlPredictionRepository:
         latest = latest.order_by(predictions.c.created_at.desc(), predictions.c.run_id.desc()).limit(1)
         statement = (
             select(predictions, forecasts.c.explanation, forecasts.c.provider, forecasts.c.ai_model,
-                   forecast_summaries.c.summary)
+                   forecast_summaries.c.summary, forecast_weather_sources.c.weather_source)
             .outerjoin(forecasts, forecasts.c.run_id == predictions.c.run_id)
             .outerjoin(forecast_summaries, forecast_summaries.c.run_id == predictions.c.run_id)
+            .outerjoin(forecast_weather_sources, forecast_weather_sources.c.run_id == predictions.c.run_id)
             .where(predictions.c.run_id == latest.scalar_subquery())
             .order_by(predictions.c.target_time_utc)
         )
@@ -334,6 +340,7 @@ class SqlPredictionRepository:
             explanation=first["explanation"],
             provider=first["provider"],
             ai_model=first["ai_model"],
+            weather_source=first["weather_source"],
         )
         return SavedForecast(run_id=first["run_id"], forecast=forecast, summary=self._read_summary(first))
 

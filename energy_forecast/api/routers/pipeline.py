@@ -3,6 +3,7 @@
 
 from typing import Annotated
 
+import pandas as pd
 from fastapi import APIRouter, Depends, Query
 
 from energy_forecast.api.dependencies import MonitoringServiceDep, PipelineServiceDep, require_pipeline_token
@@ -19,7 +20,8 @@ router = APIRouter(tags=["ops"])
     responses={
         401: {"model": ErrorResponse, "description": "Missing or invalid bearer token"},
         409: {"model": ErrorResponse, "description": "A run is already in progress (`pipeline_running`)"},
-        422: {"model": ErrorResponse, "description": "Invalid body, invalid dataset or not enough history"},
+        422: {"model": ErrorResponse,
+              "description": "Invalid body, invalid dataset, not enough history, or `weather` that misses an hour"},
         500: {"model": ErrorResponse, "description": "Unexpected error"},
         502: {"model": ErrorResponse, "description": "The dataset or the weather forecast service failed"},
         503: {"model": ErrorResponse,
@@ -30,9 +32,11 @@ router = APIRouter(tags=["ops"])
 def run_pipeline(service: PipelineServiceDep, request: PipelineRunRequest | None = None) -> PipelineRunResponse:
     """Runs `ingest` → `train` (when needed) → `forecast` and waits for it (seconds): the caller (the daily
     GitHub Actions job) gets the result, or the failing step's usual error. Every step is recorded in
-    `pipeline_runs` (see `GET /pipeline/status`). One run at a time per process."""
+    `pipeline_runs` (see `GET /pipeline/status`). One run at a time per process. With `weather` (step 6.0c),
+    the forecast uses it instead of calling Open-Meteo."""
     request = request or PipelineRunRequest()
-    result = service.run(train=request.train, explain=request.explain)
+    weather = None if request.weather is None else pd.DataFrame([hour.model_dump() for hour in request.weather])
+    result = service.run(train=request.train, explain=request.explain, weather=weather)
     return PipelineRunResponse(
         ingestion=result.ingestion,
         trained_model_version=result.training.model_version if result.training else None,

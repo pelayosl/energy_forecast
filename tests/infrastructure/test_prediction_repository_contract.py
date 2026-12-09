@@ -82,6 +82,23 @@ def test_latest_returns_the_most_recent_run(repo):
     assert repo.latest() == newer
 
 
+@pytest.mark.parametrize("source", ["open-meteo", "fallback"])
+def test_the_weather_source_is_stored_with_the_run(repo, source):
+    # Step 6.0b: a forecast made with last week's weather says so after it is read back
+    forecast = make_forecast().model_copy(update={"weather_source": source})
+    run_id = repo.save(forecast)
+    repo.save_explanation(run_id, "Text.", provider="mock", ai_model=None)
+
+    assert repo.latest().weather_source == source
+
+
+def test_a_run_saved_without_a_weather_source_reads_none(repo):
+    # Forecasts stored before step 6.0b have no row in the new table
+    repo.save(make_forecast())
+
+    assert repo.latest().weather_source is None
+
+
 def test_latest_of_a_run_without_explanation_has_no_explanation(repo):
     repo.save(make_forecast())
 

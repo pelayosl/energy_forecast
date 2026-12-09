@@ -21,9 +21,13 @@ _THINK_BLOCK = re.compile(r"<think>.*?</think>", flags=re.DOTALL)
 # Used by the real client
 SYSTEM_PROMPT = (
     "You are a power-system analyst. Explain the demand forecast in English, in 3-4 sentences. "
-    "Use only the data provided and do not invent figures."
+    "Use only the data provided and do not invent figures. "
+    "If weather_source is \"fallback\", the weather forecast was unavailable: say that the forecast uses the "
+    "observed weather of a week earlier, so it is less reliable. \"open-meteo\" and \"provided\" are both a real "
+    "weather forecast: do not mention the weather source then."
 )
-MAX_TOKENS = 200
+# 3-4 sentences take about 120-180 tokens: 200 cut real answers off (step 6.4); only generated tokens are paid
+MAX_TOKENS = 400
 TEMPERATURE = 0.3
 REQUEST_TIMEOUT_S = 20
 
@@ -88,7 +92,11 @@ class MockClient:
             direction = "higher" if summary.change_vs_last_week_pct > 0 else "lower"
             sentences.append(f"This is {_number(abs(summary.change_vs_last_week_pct))}% {direction} than in the "
                              f"same hours of the previous week.")
-        sentences.append(f"The forecast mean temperature is {_number(summary.mean_temperature_c)} °C.")
+        if summary.weather_source == "fallback":
+            sentences.append(f"The weather forecast was unavailable, so the forecast uses the observed weather of a "
+                             f"week earlier (mean {_number(summary.mean_temperature_c)} °C) and is less reliable.")
+        else:
+            sentences.append(f"The forecast mean temperature is {_number(summary.mean_temperature_c)} °C.")
 
         context = [label for flag, label in ((summary.is_holiday, "a national holiday"),
                                              (summary.is_weekend, "a weekend")) if flag]
@@ -146,13 +154,18 @@ class NvidiaClient:
             detail = f"HTTP {status}, " if status else ""
             raise ExternalServiceError(f"NVIDIA API request failed ({detail}{type(exc).__name__}): {exc}") from exc
 
-        if not output.choices:
-            raise ExternalServiceError("NVIDIA API returned no choices")
-        choice = output.choices[0]
-        text = _THINK_BLOCK.sub("", choice.message.content or "").strip()
+        try:
+            choices = output.choices
+            if not choices:
+                raise ExternalServiceError("NVIDIA API returned no choices")
+            choice = choices[0]
+            text = _THINK_BLOCK.sub("", choice.message.content or "").strip()
+            finish_reason = choice.finish_reason
+        except (AttributeError, TypeError) as exc:  # a malformed answer is the provider's failure too
+            raise ExternalServiceError(f"NVIDIA API returned an unexpected answer ({type(exc).__name__}): {exc}") from exc
         if not text:
             raise ExternalServiceError("NVIDIA API returned an empty explanation")
-        if choice.finish_reason == "length":
+        if finish_reason == "length":
             raise ExternalServiceError(f"NVIDIA API explanation was cut off at {MAX_TOKENS} tokens")
         return text
 

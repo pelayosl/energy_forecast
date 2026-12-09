@@ -206,3 +206,29 @@ def test_an_invalid_configuration_never_shows_the_secrets_it_received():
     assert "NVIDIA_API_KEY is required" in str(error.value)
     assert token not in str(error.value)
     assert token[-12:] not in str(error.value)
+
+
+@pytest.mark.parametrize("url", ["sqlite:///:memory:", "sqlite://"])
+def test_in_memory_sqlite_url_is_kept(url):
+    """Not turned into a file named `:memory:` inside the project."""
+    assert Settings(_env_file=None, database_url=url).database_url == url
+
+
+def test_log_level_is_case_insensitive():
+    assert Settings(_env_file=None, log_level="info").log_level == "INFO"
+
+
+def test_unknown_log_level_is_a_config_error():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, log_level="loud")
+
+
+@pytest.mark.parametrize(("alias", "level"), [("warn", "WARNING"), ("FATAL", "CRITICAL")])
+def test_log_level_aliases_of_the_logging_module_are_accepted(alias, level):
+    """`logging` accepts WARN and FATAL: a deployment that used them must keep starting."""
+    assert Settings(_env_file=None, log_level=alias).log_level == level
+
+
+def test_in_memory_sqlite_url_with_options_is_kept():
+    url = "sqlite:///:memory:?cache=shared"
+    assert Settings(_env_file=None, database_url=url).database_url == url

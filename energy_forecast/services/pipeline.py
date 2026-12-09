@@ -10,6 +10,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypeVar, get_args
 
+import pandas as pd
+
 from energy_forecast.domain.errors import PipelineAlreadyRunningError
 from energy_forecast.domain.models import Forecast, IngestionReport, TrainingResult, TrainPolicy
 from energy_forecast.infrastructure.model_store import ModelStore
@@ -53,19 +55,21 @@ class PipelineService:
         # and train over each other. Separate processes (a CLI next to the API) are not covered.
         self._running = threading.Lock()
 
-    def run(self, train: TrainPolicy = "auto", forecast: bool = True, explain: bool = True) -> PipelineResult:
+    def run(self, train: TrainPolicy = "auto", forecast: bool = True, explain: bool = True,
+            weather: pd.DataFrame | None = None) -> PipelineResult:
         """`forecast=False` stops after training (the deploy build: no call to Open-Meteo); `explain=False` makes
-        the forecast without the AI explanation. `PipelineAlreadyRunningError` if a run is in progress."""
+        the forecast without the AI explanation; `weather` replaces Open-Meteo in the forecast (step 6.0c, see
+        `ForecastService.forecast`). `PipelineAlreadyRunningError` if a run is in progress."""
         if train not in TRAIN_POLICIES:
             raise ValueError(f"Unknown training policy '{train}', expected one of {TRAIN_POLICIES}")
         if not self._running.acquire(blocking=False):
             raise PipelineAlreadyRunningError("A pipeline run is already in progress: wait for it to finish")
         try:
-            return self._run(train, forecast, explain)
+            return self._run(train, forecast, explain, weather)
         finally:
             self._running.release()
 
-    def _run(self, train: TrainPolicy, forecast: bool, explain: bool) -> PipelineResult:
+    def _run(self, train: TrainPolicy, forecast: bool, explain: bool, weather: pd.DataFrame | None) -> PipelineResult:
         names = ["ingest"]
         if train == "always" or (train == "auto" and not self._model_store.exists()):
             names.append("train")
@@ -77,7 +81,8 @@ class PipelineService:
         ingestion = self._step("ingest", self._ingestion.run)
         training = self._step("train", self._training.train) if "train" in names else None
         result = (
-            self._step("forecast", lambda: self._forecasting.forecast(explain=explain)) if forecast else None
+            self._step("forecast", lambda: self._forecasting.forecast(explain=explain, weather=weather))
+            if forecast else None
         )
         logger.info("Pipeline finished in %.1f s", time.perf_counter() - started)
         return PipelineResult(ingestion=ingestion, training=training, forecast=result)

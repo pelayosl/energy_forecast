@@ -44,8 +44,8 @@ def _text(app: AppTest) -> str:
 
 
 def test_operations_view_shows_health_metrics_pipeline_and_model(open_app, client):
+    client.forecast()
     app = open_app(client)
-    app.button(key="run_forecast").click().run()
 
     app.switch_page(PAGE).run()
 
@@ -64,8 +64,9 @@ def test_operations_view_shows_health_metrics_pipeline_and_model(open_app, clien
 
 def test_a_provoked_ai_failure_shows_in_health_and_in_the_error_log(open_app, observations, store, weather):
     """DEVELOPMENT_PLAN 3.3 "done when": the same failure as `AI_MOCK_MODE=down`, seen from the operations view."""
-    app = open_app(ApiClient(TestClient(build_app(observations, store, weather, ai_client=FailingAIClient()))))
-    app.button(key="run_forecast").click().run()
+    client = ApiClient(TestClient(build_app(observations, store, weather, ai_client=FailingAIClient())))
+    client.forecast()
+    app = open_app(client)
     app.button(key="regenerate_explanation").click().run()
     request_id = app.session_state[state.ERRORS_KEY][0]["request_id"]
 

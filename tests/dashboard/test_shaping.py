@@ -18,6 +18,7 @@ from dashboard.shaping import (
     history_window,
     hour_label,
     provider_badge,
+    weather_badge,
     week_ago_frame,
 )
 from energy_forecast.domain.models import Forecast, History, HistoryHour, HourlyPrediction
@@ -196,6 +197,20 @@ def test_provider_badge(provider, color):
         assert "meta/model" in label
     if provider == "mock-fallback":
         assert "failed" in label
+
+
+@pytest.mark.parametrize("source", ["open-meteo", "provided", None])  # provided: Open-Meteo's, from another IP
+def test_no_weather_badge_with_open_meteo_weather(source):
+    # None: forecasts stored before step 6.0b, all made with Open-Meteo
+    assert weather_badge(source) is None
+
+
+def test_weather_badge_warns_about_last_weeks_weather():
+    label, color, icon = weather_badge("fallback")
+
+    assert color == "orange"
+    assert "week earlier" in label
+    assert icon.startswith(":material/")
 
 
 def test_frames_have_no_timezone_columns():
