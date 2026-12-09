@@ -23,6 +23,7 @@ from dashboard.shaping import (
     history_window,
     hour_label,
     provider_badge,
+    weather_badge,
     week_ago_frame,
 )
 
@@ -81,6 +82,9 @@ elif forecast is not None:
     st.subheader(f"Next 24 hours from {hour_label(forecast.origin)}", anchor=False)
     st.caption(f"Model `{forecast.model_version}` · the latest stored forecast, from the last hour with known demand; "
                "real demand known since then is drawn over the forecast")
+    if (badge := weather_badge(forecast.weather_source)) is not None:
+        label, color, icon = badge
+        st.badge(label, color=color, icon=icon)
 
     if context is not None:
         summary = forecast_summary(forecast, context)

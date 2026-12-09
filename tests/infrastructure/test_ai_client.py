@@ -65,6 +65,16 @@ def test_mock_explanation_contains_the_summary_figures():
     assert "±640 MW" in text
 
 
+def test_mock_explanation_says_when_the_weather_is_last_weeks():
+    # Step 6.0b: Open-Meteo was unavailable, so the reader must know the weather is not a forecast
+    assert "observed weather of a week earlier" in MockClient().explain(make_summary(weather_source="fallback"))
+    assert "week earlier" not in MockClient().explain(make_summary(change_vs_last_week_pct=None))
+
+
+def test_the_prompt_asks_to_mention_the_weather_fallback():
+    assert "weather_source" in SYSTEM_PROMPT
+
+
 def test_mock_explanation_with_lower_demand_than_last_week():
     assert "2.5% lower" in MockClient().explain(make_summary(change_vs_last_week_pct=-2.5))
 

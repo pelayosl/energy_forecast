@@ -95,6 +95,15 @@ def test_pipeline_train_never_without_a_model_fails_at_forecast_with_exit_2(data
     assert recorded_runs() == Counter({("ingest", "ok"): 1, ("forecast", "error"): 1})
 
 
+def test_pipeline_weather_down_forecasts_with_last_weeks_weather(dataset, fast_hgb, weather_down):
+    assert pipeline.main([]) == EXIT_OK
+
+    assert recorded_runs() == Counter({("ingest", "ok"): 1, ("train", "ok"): 1, ("forecast", "ok"): 1})
+    [report] = forecast_reports(dataset)
+    assert json.loads(report.read_text(encoding="utf-8"))["weather_source"] == "fallback"
+
+
+@pytest.mark.usefixtures("no_weather_fallback")
 def test_pipeline_weather_down_fails_at_forecast_with_exit_1(dataset, fast_hgb, weather_down):
     assert pipeline.main([]) == EXIT_FAILURE
 

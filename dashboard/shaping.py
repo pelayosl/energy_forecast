@@ -132,6 +132,13 @@ def history_window(first: date, last: date) -> tuple[datetime, datetime]:
     return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
 
 
+def weather_badge(weather_source: str | None) -> tuple[str, str, str] | None:
+    """`(label, colour, icon)` for `st.badge` when the forecast did not use Open-Meteo's weather (step 6.0b)."""
+    if weather_source == "fallback":
+        return "Weather forecast unavailable: observed weather of a week earlier", "orange", ":material/cloud_off:"
+    return None
+
+
 def provider_badge(provider: str | None, ai_model: str | None) -> tuple[str, str, str]:
     """`(label, colour, icon)` for `st.badge`: who wrote the explanation."""
     if provider == "nvidia":

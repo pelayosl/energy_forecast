@@ -277,6 +277,14 @@ def test_forecast_without_enough_history_returns_exit_2(trained, fake_weather):
     assert forecast.main(["--origin", "2024-11-02T00:00:00+00:00"]) == EXIT_INPUT_ERROR
 
 
+def test_forecast_weather_service_down_falls_back_and_returns_exit_0(trained, monkeypatch):
+    down = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo answered 429"))
+    monkeypatch.setattr(bootstrap, "OpenMeteoForecastClient", lambda: down)
+
+    assert forecast.main([]) == EXIT_OK
+
+
+@pytest.mark.usefixtures("no_weather_fallback")
 def test_forecast_weather_service_down_returns_exit_1(trained, monkeypatch):
     down = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo answered 503"))
     monkeypatch.setattr(bootstrap, "OpenMeteoForecastClient", lambda: down)

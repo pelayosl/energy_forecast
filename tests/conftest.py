@@ -139,6 +139,17 @@ def mock_settings(tmp_path):
 
 
 @pytest.fixture
+def no_weather_fallback(monkeypatch):
+    """Last week's weather is unavailable too (step 6.0b), so an Open-Meteo failure fails the forecast."""
+    from energy_forecast.services import forecast
+
+    def incomplete(history, origin):
+        raise ValueError("The observed weather of a week earlier is incomplete")
+
+    monkeypatch.setattr(forecast, "weather_from_last_week", incomplete)
+
+
+@pytest.fixture
 def restore_root_logger():
     """`setup_logging` uses `force=True` and replaces the root handlers (including pytest's): restore them afterwards.
 

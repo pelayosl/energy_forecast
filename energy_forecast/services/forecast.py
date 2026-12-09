@@ -2,6 +2,8 @@
 
 from datetime import datetime
 
+import pandas as pd
+
 from energy_forecast.domain.errors import (
     ExternalServiceError,
     ForecastNotFoundError,
@@ -10,10 +12,11 @@ from energy_forecast.domain.errors import (
 )
 from energy_forecast.domain.evaluation import best_model_test_mae
 from energy_forecast.domain.features import build_inference_frame, check_history
-from energy_forecast.domain.models import Forecast, ForecastSummary
+from energy_forecast.domain.models import Forecast, ForecastSummary, WeatherSource
 from energy_forecast.domain.predictor import predict_forecast
 from energy_forecast.domain.schema import MIN_HISTORY_HOURS
 from energy_forecast.domain.summary import summarize_forecast
+from energy_forecast.domain.weather_fallback import weather_from_last_week
 from energy_forecast.infrastructure.ai_client import AIClient, MockClient
 from energy_forecast.infrastructure.model_store import ModelStore
 from energy_forecast.infrastructure.repositories import (
@@ -57,8 +60,9 @@ class ForecastService:
         The run is recorded in `pipeline_runs`. On any error it is marked as `error` and the exception is
         re-raised: `ModelNotFoundError` (no trained model), `InsufficientHistoryError` (not enough history
         before `origin`, checked before the weather is requested), `OriginOutOfRangeError` (no weather forecast
-        served for that origin), `ExternalServiceError` / `ExternalTimeoutError` (weather forecast unavailable),
-        `ValueError` (invalid origin).
+        served for that origin), `ExternalServiceError` / `ExternalTimeoutError` (weather forecast unavailable and
+        the observed weather of a week earlier incomplete), `ValueError` (invalid origin).
+        If Open-Meteo fails, the forecast uses the observed weather of a week earlier (`weather_source="fallback"`).
         A failure of the AI provider never fails the forecast: the mock explanation is used instead.
         """
         run_id = self._runs.start("forecast")
@@ -120,12 +124,14 @@ class ForecastService:
         history = self._observations.last_hours(MIN_HISTORY_HOURS, until=origin)
         # Before Open-Meteo: missing history is the caller's 422, and must not hide behind a weather failure
         check_history(history, origin)
-        weather_forecast = self._weather.next_hours(origin)
+        weather_forecast, weather_source = self._weather_for(history, origin)
         features = build_inference_frame(history, weather_forecast, origin)
         forecast = predict_forecast(stored.model, features, origin, stored.version)
+        forecast = forecast.model_copy(update={"weather_source": weather_source})
         # The figures the explanation will quote, from the same history, weather and model as the prediction
         try:
             summary = summarize_forecast(forecast, history, weather_forecast, best_model_test_mae(stored.metrics))
+            summary = summary.model_copy(update={"weather_source": weather_source})
         except ValueError as exc:
             if summary_required:
                 raise
@@ -133,6 +139,22 @@ class ForecastService:
                            origin.isoformat(), exc)
             summary = None
         return forecast, summary
+
+    def _weather_for(self, history: pd.DataFrame, origin: datetime) -> tuple[pd.DataFrame, WeatherSource]:
+        """Open-Meteo's forecast; if Open-Meteo fails (quota, outage, timeout), the observed weather of a week
+        earlier. An origin Open-Meteo does not serve is the caller's error, so it is raised, not hidden. If the
+        week-earlier weather is incomplete too, Open-Meteo's error is raised."""
+        try:
+            return self._weather.next_hours(origin), "open-meteo"
+        except ExternalServiceError as exc:  # `OriginOutOfRangeError` is a `ValidationError`: not caught
+            try:
+                weather = weather_from_last_week(history, origin)
+            except ValueError as fallback_error:
+                logger.error("Open-Meteo failed and there is no fallback weather: %s", fallback_error)
+                raise exc from None
+            logger.warning("Open-Meteo failed (%s): forecasting %s with the observed weather of a week earlier",
+                           exc, origin.isoformat())
+            return weather, "fallback"
 
     def _explain_with_fallback(self, forecast: Forecast, summary: ForecastSummary) -> Forecast:
         """Adds `explanation`, `provider` and `ai_model`; if the AI provider fails, uses the mock (§13)."""

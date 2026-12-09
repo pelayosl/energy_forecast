@@ -21,7 +21,9 @@ _THINK_BLOCK = re.compile(r"<think>.*?</think>", flags=re.DOTALL)
 # Used by the real client
 SYSTEM_PROMPT = (
     "You are a power-system analyst. Explain the demand forecast in English, in 3-4 sentences. "
-    "Use only the data provided and do not invent figures."
+    "Use only the data provided and do not invent figures. "
+    "If weather_source is \"fallback\", the weather forecast was unavailable: say that the forecast uses the "
+    "observed weather of a week earlier, so it is less reliable."
 )
 MAX_TOKENS = 200
 TEMPERATURE = 0.3
@@ -88,7 +90,11 @@ class MockClient:
             direction = "higher" if summary.change_vs_last_week_pct > 0 else "lower"
             sentences.append(f"This is {_number(abs(summary.change_vs_last_week_pct))}% {direction} than in the "
                              f"same hours of the previous week.")
-        sentences.append(f"The forecast mean temperature is {_number(summary.mean_temperature_c)} °C.")
+        if summary.weather_source == "fallback":
+            sentences.append(f"The weather forecast was unavailable, so the forecast uses the observed weather of a "
+                             f"week earlier (mean {_number(summary.mean_temperature_c)} °C) and is less reliable.")
+        else:
+            sentences.append(f"The forecast mean temperature is {_number(summary.mean_temperature_c)} °C.")
 
         context = [label for flag, label in ((summary.is_holiday, "a national holiday"),
                                              (summary.is_weekend, "a weekend")) if flag]

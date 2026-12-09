@@ -65,13 +65,33 @@ STATUS_PATH = "/pipeline/status?kind=forecast&limit=100"  # every forecast run o
 
 
 def test_main_exits_0_when_today_is_done_and_says_so(check, monkeypatch, capsys):
-    answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z")))}
+    answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
+               ("GET", "/forecast/latest"): (200, {"weather_source": "open-meteo"})}
     monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
 
     code = check.main(["https://api.example"], today=TODAY)
 
     assert code == 0
     assert "already" in capsys.readouterr().out
+
+
+def test_a_forecast_made_with_last_weeks_weather_is_retried(check, monkeypatch, capsys):
+    # Step 6.0b: the fallback is a safety net; the retry tries to replace it with Open-Meteo's forecast
+    answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
+               ("GET", "/forecast/latest"): (200, {"weather_source": "fallback"})}
+    monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
+
+    assert check.main(["https://api.example"], today=TODAY) == 1
+    assert "last week's weather" in capsys.readouterr().out
+
+
+def test_an_api_from_before_the_weather_source_counts_as_open_meteo(check, monkeypatch):
+    # Rolling out 6.0b: the workflow on `main` may run before Render serves the new API
+    answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
+               ("GET", "/forecast/latest"): (200, {"origin": "2026-12-10T04:00:00Z"})}
+    monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
+
+    assert check.main(["https://api.example"], today=TODAY) == 0
 
 
 def test_main_exits_1_when_the_pipeline_must_run(check, monkeypatch, capsys):

@@ -14,6 +14,11 @@ class DomainModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", protected_namespaces=())
 
 
+# Where the forecast's weather came from (step 6.0b): Open-Meteo's forecast, or the observed weather of a week
+# earlier when Open-Meteo was unavailable (`domain/weather_fallback.py`)
+WeatherSource = Literal["open-meteo", "fallback"]
+
+
 class HourlyPrediction(DomainModel):
     """Demand prediction for a target hour."""
     time_utc: datetime
@@ -28,6 +33,8 @@ class Forecast(DomainModel):
     explanation: str | None = None
     provider: str | None = None
     ai_model: str | None = None
+    # `None` only for forecasts stored before step 6.0b (all of them made with Open-Meteo)
+    weather_source: WeatherSource | None = None
 
     @model_validator(mode="after")
     def _check_consecutive_utc_hours(self) -> Self:
@@ -70,7 +77,8 @@ class ForecastSummary(DomainModel):
     Times are in Madrid local time. The 24 hours usually span two local days: `is_holiday` / `is_weekend`
     are true if some hour of the period falls on a national holiday / weekend.
     `change_vs_last_week_pct` is `None` when the demand of the same hours a week earlier is unknown, and
-    `model_mae_mw` when the saved model has no test metrics.
+    `model_mae_mw` when the saved model has no test metrics. `weather_source="fallback"`: the temperature is the one
+    observed a week earlier, not a forecast.
     """
     period_start_local: datetime
     period_end_local: datetime
@@ -84,6 +92,8 @@ class ForecastSummary(DomainModel):
     is_holiday: bool
     is_weekend: bool
     model_mae_mw: float | None = Field(default=None, ge=0)
+    # Default for summaries stored before step 6.0b, all of them made with Open-Meteo
+    weather_source: WeatherSource = "open-meteo"
 
 
 class IngestionReport(DomainModel):

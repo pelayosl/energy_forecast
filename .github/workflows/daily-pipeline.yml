@@ -9,7 +9,8 @@ name: daily-pipeline
 # Until PROD_URL is set (before the deploy, phase 5) the job is skipped instead of failing every day.
 #
 # Retry (step 6.0): Open-Meteo limits Render's shared outbound IP per day, so the 05:00 run can fail on its quota.
-# The 08:00 schedule runs the pipeline again only if there is no successful forecast that day.
+# The 08:00 schedule runs the pipeline again only if there is no successful forecast that day, or (step 6.0b) the
+# latest one used last week's weather because Open-Meteo failed.
 
 on:
   schedule:
@@ -38,7 +39,7 @@ jobs:
     timeout-minutes: 20   # above the scripts' budget: wake ≈ 5 min (check) + wake ≈ 5 min + run ≤ 5 min
     steps:
       - uses: actions/checkout@v4
-      - name: Skip the retry if today's forecast is stored
+      - name: Skip the retry if today's forecast used Open-Meteo
         id: today
         if: github.event.schedule == '0 8 * * *'
         env:

@@ -7,7 +7,9 @@ Exit code: 0 yes, so the retry is skipped · anything else: run the pipeline. Th
 answer: the pipeline run then reports the real failure instead of a skipped job hiding it.
 
 Step 6.0: Open-Meteo limits Render's shared outbound IP per day, so the 05:00 run can fail on its quota; the retry
-gives the dashboard a forecast that day. Standard library only, like `smoke_test.py` (whose wake-up it reuses).
+gives the dashboard a forecast that day. Step 6.0b: a forecast made with last week's weather (Open-Meteo failed)
+counts as not done, so the retry tries to replace it with one made with Open-Meteo's forecast.
+Standard library only, like `smoke_test.py` (whose wake-up it reuses).
 """
 
 import argparse
@@ -19,6 +21,7 @@ from smoke_test import TIMEOUT_S, WAKE_TIMEOUT_S, CheckFailed, expect_200, urlli
 
 
 STATUS_PATH = "/pipeline/status?kind=forecast&limit=100"  # the API's maximum: every forecast run of a day
+FALLBACK = "fallback"  # `Forecast.weather_source` when Open-Meteo failed (step 6.0b)
 
 
 def ran_today(status: dict, today: date) -> bool:
@@ -41,8 +44,15 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         wake(fetch, WAKE_TIMEOUT_S, time.sleep, time.monotonic)
         status = expect_200(fetch("GET", STATUS_PATH, None, TIMEOUT_S))
         done = ran_today(status, today)
+        # The latest stored forecast, not today's run: it is the one the dashboard shows (the newest run wins).
+        # `.get`: an API from before step 6.0b has no `weather_source`, and all its forecasts used Open-Meteo
+        latest = expect_200(fetch("GET", "/forecast/latest", None, TIMEOUT_S)) if done else {}
+        fallback = latest.get("weather_source") == FALLBACK
     except (CheckFailed, OSError, KeyError, TypeError, ValueError) as error:
-        print(f"Could not read /pipeline/status ({error}): run the pipeline")
+        print(f"Could not read the API ({error}): run the pipeline")
+        return 1
+    if fallback:
+        print(f"Today's forecast ({today}) used last week's weather (Open-Meteo failed): run the pipeline again")
         return 1
     if done:
         print(f"A forecast already succeeded today ({today}): nothing to retry")

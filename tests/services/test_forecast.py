@@ -10,6 +10,7 @@ from energy_forecast.domain.errors import (
     ForecastNotFoundError,
     InsufficientHistoryError,
     ModelNotFoundError,
+    OriginOutOfRangeError,
     SummaryNotStoredError,
 )
 from energy_forecast.domain.schema import HORIZON_HOURS, MIN_HISTORY_HOURS
@@ -147,15 +148,69 @@ def test_origin_after_the_last_observation_raises(service):
         service.forecast(origin=FORECAST_ORIGIN + timedelta(hours=5))
 
 
-def test_weather_service_failure_is_propagated_and_nothing_is_saved(observations, store, predictions, runs):
+# ---------------------------------------------------------------- weather fallback (step 6.0b)
+
+
+def test_a_forecast_with_open_meteo_says_so(service, predictions):
+    forecast = service.forecast()
+
+    assert forecast.weather_source == "open-meteo"
+    assert predictions.saved[0].weather_source == "open-meteo"
+    assert predictions.summaries[0].weather_source == "open-meteo"
+
+
+@pytest.mark.parametrize("error", [ExternalServiceError("Open-Meteo answered 429: Daily API request limit exceeded"),
+                                   ExternalTimeoutError("Open-Meteo did not answer in 10 s")])
+def test_an_open_meteo_failure_falls_back_to_last_weeks_weather(observations, store, predictions, runs, error,
+                                                                 caplog):
+    # Open-Meteo limits Render's shared IP per day: the forecast is made anyway, and says how
+    service = ForecastService(observations, FakeWeatherForecastClient(error=error), store, predictions, runs)
+
+    forecast = service.forecast()
+
+    assert forecast.weather_source == "fallback"
+    assert len(forecast.predictions) == HORIZON_HOURS
+    assert predictions.saved[0].weather_source == "fallback"
+    assert predictions.summaries[0].weather_source == "fallback"  # so the explanation can say it
+    assert runs.get("run-1")["status"] == "ok"
+    assert "observed weather of a week earlier" in caplog.text
+
+
+def test_the_fallback_uses_the_observed_weather_168_hours_earlier(observations, store, predictions, runs):
+    failing = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo answered 503"))
+    fallback = ForecastService(observations, failing, store, predictions, runs).forecast(explain=False)
+    week_ago = observations.last_hours(MIN_HISTORY_HOURS, until=FORECAST_ORIGIN)
+    week_ago = week_ago.set_index("time_utc")
+    lagged = week_ago.loc[[p.time_utc - timedelta(hours=168) for p in fallback.predictions]].reset_index()
+    replay = FakeWeatherForecastClient(lagged)
+
+    same_weather = ForecastService(observations, replay, store, predictions, runs).forecast(explain=False)
+
+    assert same_weather.predictions == fallback.predictions
+
+
+def test_without_last_weeks_weather_the_open_meteo_error_is_raised(hourly_observations, store, predictions, runs):
+    frame = hourly_observations.copy()
+    frame.loc[len(frame) - 168 + 5, "temperature_2m"] = None  # one hour of the week before the forecast
+    observations = InMemoryObservationRepository()
+    observations.upsert(validate_observations(frame)[0])
     weather = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo answered 503"))
     service = ForecastService(observations, weather, store, predictions, runs)
 
-    with pytest.raises(ExternalServiceError):
+    with pytest.raises(ExternalServiceError, match="Open-Meteo answered 503"):
         service.forecast()
 
     assert predictions.saved == []
     assert runs.get("run-1")["status"] == "error"
+
+
+def test_an_origin_open_meteo_does_not_serve_is_not_hidden_by_the_fallback(observations, store, predictions, runs):
+    # A caller error (422), not an outage: the fallback would forecast an origin the API refuses elsewhere
+    weather = FakeWeatherForecastClient(error=OriginOutOfRangeError("Open-Meteo only serves the last 92 days"))
+    service = ForecastService(observations, weather, store, predictions, runs)
+
+    with pytest.raises(OriginOutOfRangeError):
+        service.forecast()
 
 
 # ---------------------------------------------------------------- AI explanation
