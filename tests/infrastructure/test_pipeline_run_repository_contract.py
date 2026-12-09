@@ -2,20 +2,19 @@
 
 import pytest
 
-from energy_forecast.infrastructure.db import create_db_engine, init_schema
 from energy_forecast.infrastructure.repositories import SqlPipelineRunRepository
+from tests.conftest import SQL_BACKENDS, make_sql_engine
 from tests.fakes import InMemoryPipelineRunRepository, TickingClock
 
 RUN_FIELDS = {"run_id", "kind", "status", "started_at", "finished_at", "rows", "error"}
 
 
-@pytest.fixture(params=["sql", "memory"])
+@pytest.fixture(params=[*SQL_BACKENDS, "memory"])
 def repo(request, tmp_path):
     if request.param == "memory":
         yield InMemoryPipelineRunRepository(clock=TickingClock())
         return
-    engine = create_db_engine(f"sqlite:///{(tmp_path / 'energy.db').as_posix()}")
-    init_schema(engine)
+    engine = make_sql_engine(request.param, tmp_path)
     yield SqlPipelineRunRepository(engine, clock=TickingClock())
     engine.dispose()
 

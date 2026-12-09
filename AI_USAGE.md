@@ -254,3 +254,91 @@
   de una ingesta que falla después de validar (esas filas sí se rechazaron; coherente con la decisión de solo añadir).
 - Verificación: 833 passed; CSV real (0 rechazos) con 4 filas corrompidas a mano, dos ingestas sobre una copia de la BD
   anterior al paso: tabla creada sin migración, 4 filas por ejecución, `rows_rejected: 4` en la API real.
+
+### 5.0 — Plugin de Render
+- Decisiones del usuario: instalar el plugin oficial de Render (v0.2.2, revisado por el partner) para validar
+  `render.yaml` y leer los logs de build/deploy; lo instala el usuario (OAuth a su cuenta) y puede revocarlo al acabar.
+- Hecho: el agente solo recomendó y registró la decisión; no tiene la CLI `claude` en el PATH ni puede hacer el OAuth.
+
+### D2 — CSV del dataset publicado en una release de dsia-dataset
+- Hecho: workflow `update-dataset.yml` en dsia-dataset (04:00 UTC + manual): restaura `data/raw/` de la caché de
+  Actions, baja el CSV anterior de la release, `build_dataset --update` y sube CSV + informe a `dataset-latest`; sin commits.
+- Decisiones del usuario: release fija frente a commitear el CSV (D2); el usuario creó la release e hizo commit y push.
+- Error del agente: el `run:` con `": "` era YAML inválido (como en 4.3), se pasó a bloque `|`; el comando de la release
+  se dio con continuaciones `\` de bash y el usuario usa PowerShell (falló sin dejar restos; se repitió en una línea).
+- Verificación: `ingest` desde la URL de la release en una BD temporal: 69 568 filas, 0 rechazadas.
+
+### 5.1 — Comandos de arranque en producción
+- Hecho: sin cambios de código (la configuración ya sale del entorno y `PORT` es solo un argumento); comandos de
+  producción en README, AGENTS y ARCHITECTURE.
+- Review (0): diff solo de documentación, sin hallazgos.
+- Error del agente: el primer ensayo usó `PORT=10000 cmd --port $PORT`, que expande `$PORT` antes de asignarlo
+  (fallo del ensayo, no de la app); se repitió con `export PORT`, como hace Render.
+- Verificación: 829 passed; ensayo en un clon limpio con Python 3.12, solo `requirements.txt` y sin `.env`:
+  `bootstrap_data` desde la URL del dataset (~20 s), `/health` ok, `POST /forecast` 200, `/pipeline/run` 503 sin token
+  y las dos vistas del dashboard sin errores contra esa API (líneas `client=energy-forecast-dashboard` en su log).
+
+### 5.2 — `.env.example` completo
+- Hecho: lista todas las variables agrupadas por quién las lee (API/CLIs, dashboard, Render/scripts, GitHub); faltaba
+  `API_URL`, que el dashboard solo lee del entorno (no de `.env`). `DATASET_PATH` apunta a la release de D2.
+- Tests primero: todo campo de `Settings` y `API_URL` aparece en el fichero (falló por `API_URL`) y el fichero carga
+  como configuración mock válida; `clean_env` sale ahora de `Settings` (no limpiaba `AI_MOCK_MODE`).
+- Review (0): sin hallazgos.
+- Verificación: 831 passed; clon limpio sin `.env` ni variables y sin BD ni modelo: API y dashboard arrancan,
+  `/health` `degraded` explicando qué falta, `/model` 503.
+
+### 5.3 — Smoke test del despliegue
+- Hecho: `scripts/smoke_test.py` (solo stdlib): espera a `/health`, `model` + `database` en `ok`, contrato de
+  `POST /forecast`, `/metrics`; `request_id` en cada línea, exit 0/1/2. Workflow manual `smoke.yml` contra `PROD_URL`.
+- Decisiones del usuario: Python en vez de bash (el plan decía `.sh`); `POST /forecast` en vez de `GET /forecast/latest`;
+  solo `model` y `database` hacen fallar, el resto avisa.
+- Review (9): 8 corregidos (redirección `http`→`https` convertía el POST en GET, `IncompleteRead` no capturado,
+  espera de 90 s frente a ~5 min de `trigger_pipeline.sh`, espera más allá del plazo, input sin tipo, sin `concurrency`
+  con el pipeline diario, `true` aceptado como MAE, inglés en ARCHITECTURE). Rechazado: mover fixtures compartidas de
+  los tests (los del dashboard ya las importan así; refactor aparte).
+- Verificación: 851 passed (20 nuevos, primero en rojo); ejecución real contra la API del clon limpio: `Smoke OK` con
+  un reintento real al arrancar, `FAIL wake` con la API parada, exit 2 con una URL sin esquema. El run en Actions, en 5.4.
+
+### 5.4 — Despliegue en Render (Blueprint)
+- Hecho: `render.yaml` con la API y el dashboard (frankfurt, plan gratuito); el agente creó el Blueprint y siguió los
+  deploys con el MCP de Render; las claves las metió el usuario en el dashboard de Render, nunca en el chat.
+- Decisiones del usuario: región frankfurt, proveedor nvidia, `PIPELINE_TOKEN` generado por Render; desplegar primero
+  con SQLite y pasar luego a Neon (5.4b).
+- Fallos encontrados al desplegar (con test): el error de configuración imprimía parte del `PIPELINE_TOKEN` en el log
+  del build (`hide_input_in_errors`); un 429 de Open-Meteo con `Retry-After` dejaba `POST /forecast` colgado (ahora
+  falla al momento).
+- Verificación: smoke OK en la URL pública; `daily-pipeline` lanzado a mano desde Actions: verde y visible en
+  `/pipeline/status` (ingest + forecast).
+
+### 5.4b — Base de datos persistente (Neon)
+- Hecho: `DATABASE_URL` a Postgres en Neon (psycopg 3, `pool_pre_ping`, pool acotado); los tests de contrato de los
+  repositorios corren también contra un Postgres real (opt-in local, job `postgres` en CI).
+- Decisiones del usuario: Neon frente a Render Postgres (caduca a los 30 días); `psycopg[binary]` aprobado; la cadena
+  de conexión la pegó el usuario en Render (el agente no la leyó).
+- Review (8): 7 corregidos (alias `postgres+driver`, pool y espera de 10 s, guarda `_test` antes de borrar tablas,
+  imports, finales de línea); rechazado: ampliar el job `postgres` a toda la suite (solo los repositorios tocan SQL).
+- Error del agente: lanzó el smoke antes de que el deploy nuevo estuviera live; despertó la instancia antigua
+  (SQLite) y dio OK. Se vio por la versión del modelo y se redesplegó.
+- Verificación: 865 passed (287 contra Postgres); en Render, el forecast sigue tras reiniciar el servicio.
+
+### 5.5 — Empaquetado Docker (alternativa local)
+- Hecho: `Dockerfile` (Python 3.12, usuario no root), `.dockerignore` y `docker-compose.yml` con `bootstrap` → API →
+  dashboard y los mismos comandos de arranque que en Render (un test lo comprueba contra `render.yaml`).
+- Decisiones del usuario: servicio `bootstrap` de una vez, SQLite en volúmenes, `.env` opcional leído al arrancar.
+- Review (5): corregidos todos: reentrenar en cada `up` (un modelo viejo sobrevivía a un cambio de código), arrancar
+  sin red si ya hay modelo, fijar `MODEL_PATH`/`REPORTS_DIR` frente a `.env`, construir la imagen una sola vez y
+  documentar Compose 2.24+.
+- Verificación: 8 tests nuevos (primero en rojo); `docker compose up` desde cero: `Smoke OK`, las dos vistas del
+  dashboard sin errores contra la API del compose, la previsión sigue tras `down` + `up` y, con el CSV inaccesible,
+  la API arranca con el modelo del volumen.
+
+### 5.6 — Release candidate y ensayo de rollback
+- Hecho: versión `0.9.0rc1` (tag `v0.9.0-rc1`) visible en `/health`; sección "Despliegue" del README con URL, build,
+  variables, arranque, smoke, publicación y rollback; `smoke_test.py --expect-version` para no validar el deploy viejo.
+- Decisiones del usuario: creó y subió el tag; hizo el rollback y reactivó el auto-deploy desde el dashboard de Render.
+- Review (7): 6 corregidos (`--expect-version`, regla del tag con `-rcN`, test atado a la fila *Versión*, mensaje claro
+  si falta la sección, rollback del dashboard, comentario de versión genérico). Rechazado: "las variables no vuelven
+  atrás" (la documentación de Render dice que sí).
+- Verificación: 879 passed; ensayo real: rollback en 51 s sin build (`0.1.0` en `/health`), vuelta a `0.9.0rc1` con
+  *Deploy latest commit* (reactivar el auto-deploy no desplegaba, al contrario que la documentación); el
+  `POST /forecast` falló por la cuota diaria de Open-Meteo agotada en la IP compartida de Render.

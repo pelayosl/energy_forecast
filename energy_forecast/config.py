@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_DIR = Path(__file__).parents[1]
@@ -19,11 +19,15 @@ class Settings(BaseSettings):
     Secrets (`NVIDIA_API_KEY`) only come from environment or `.env`, never in code.
     """
     model_config = SettingsConfigDict(
-        env_file=PROJECT_DIR / ".env", env_file_encoding="utf-8", frozen=True, extra="ignore"
+        env_file=PROJECT_DIR / ".env", env_file_encoding="utf-8", frozen=True, extra="ignore",
+        # Validation errors would print the raw input (every field, secrets included, before `SecretStr` masks
+        # them) in CLI output, build logs and startup tracebacks; the message alone says what is wrong
+        hide_input_in_errors=True,
     )
 
     dataset_path: str = "data/energy_weather_es_hourly.csv"
-    database_url: str = "sqlite:///data/energy.db"
+    # `repr=False`: a Postgres URL carries the password (Neon); it is still read normally where it is needed
+    database_url: str = Field(default="sqlite:///data/energy.db", repr=False)
     model_path: Path = Path("models/model.joblib")
     reports_dir: Path = Path("reports")
     ai_provider: Literal["mock", "nvidia"] = "mock"

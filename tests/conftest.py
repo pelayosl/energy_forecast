@@ -1,12 +1,19 @@
-"""Shared fixtures. Everything in memory or in `tmp_path`: no network or absolute paths."""
+"""Shared fixtures. Everything in memory or in `tmp_path`: no network or absolute paths.
+
+The one exception is opt-in: with `TEST_DATABASE_URL` set (a throwaway Postgres, as in the CI `postgres` job), the
+SQL repository tests also run against it; without it those cases are skipped.
+"""
 
 import logging
+import os
 
 import numpy as np
 import pandas as pd
 import pytest
+from sqlalchemy import make_url
 
 from energy_forecast.config import Settings
+from energy_forecast.infrastructure.db import create_db_engine, init_schema, metadata
 from energy_forecast.domain.features import build_training_frame
 from energy_forecast.domain.modeling import build_hgb_pipeline
 from energy_forecast.domain.validator import validate_observations
@@ -145,3 +152,31 @@ def restore_root_logger():
             handler.close()  # releases the log file (needed on Windows to delete tmp_path)
     root.handlers = saved_handlers
     root.setLevel(saved_level)
+
+
+# ---------------------------------------------------------------- SQL databases for the repository tests
+
+# e.g. postgresql://postgres:test@localhost:55432/energy_test; its tables are dropped before every test
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
+SQL_BACKENDS = ["sqlite", "postgres"]
+
+
+def make_sql_engine(backend: str, tmp_path):
+    """An engine with an empty schema: a SQLite file in `tmp_path`, or the `TEST_DATABASE_URL` Postgres.
+
+    Dispose it after the test (on Windows the SQLite file stays locked otherwise).
+    """
+    if backend == "sqlite":
+        engine = create_db_engine(f"sqlite:///{(tmp_path / 'db' / 'energy.db').as_posix()}")
+    elif backend == "postgres":
+        if not TEST_DATABASE_URL:
+            pytest.skip("set TEST_DATABASE_URL to run the SQL tests against Postgres")
+        database = make_url(TEST_DATABASE_URL).database or ""
+        if not database.endswith("_test"):  # never drop the tables of a real database (e.g. the deployed Neon one)
+            pytest.fail(f"TEST_DATABASE_URL must name a throwaway database ending in '_test', not {database!r}")
+        engine = create_db_engine(TEST_DATABASE_URL)
+        metadata.drop_all(engine)  # a clean database for every test
+    else:
+        raise ValueError(f"unknown SQL backend {backend!r}")
+    init_schema(engine)
+    return engine

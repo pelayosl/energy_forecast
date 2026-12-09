@@ -267,7 +267,8 @@ ella (`null` si no hay): si varias ejecuciones predijeron la misma hora, gana la
 antelación) y, a igual origen, la guardada la última. Salen todas las horas observadas (aunque su demanda sea `null`)
 y las horas futuras que solo tienen predicción.
 
-**Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log`. Con `--factory` importar
+**Arranque**: `uvicorn energy_forecast.api.app:create_app --factory --no-access-log` (en Render, además
+`--host 0.0.0.0 --port $PORT`). Con `--factory` importar
 el módulo no tiene efectos (no lee `.env` ni configura logs) y una configuración inválida para el proceso al
 arrancar. Los servicios se construyen con `bootstrap` desde los `Settings` de `create_app` la primera vez que una
 ruta los necesita y se reutilizan ([`api/dependencies.py`](energy_forecast/api/dependencies.py)).
@@ -350,8 +351,13 @@ entrenamiento y test, y `features`. `IngestionReport` resume una ingesta (`rows_
 
 ### 4.5 Base de datos
 
-SQLite (definida en `infrastructure/db.py` con SQLAlchemy). En el P. III puede pasar a Postgres sin tocar más que la
-infraestructura.
+Definida en `infrastructure/db.py` con SQLAlchemy Core; el motor sale de `DATABASE_URL`. En local, **SQLite**; en
+el despliegue, **Postgres en Neon** (plan gratuito permanente; paso 5.4b), porque el disco del plan gratuito de Render
+se borra en cada reinicio y cada vez que el servicio se duerme. El cambio solo tocó la infraestructura:
+`create_db_engine` usa psycopg 3 para las URL `postgresql://` / `postgres://`, comprueba cada conexión antes de usarla
+(`pool_pre_ping`: Neon se suspende tras 5 min sin uso) y usa *pools* pequeños. Los mismos tests de contrato de los
+repositorios corren contra SQLite y contra un Postgres real (`TEST_DATABASE_URL`; job `postgres` del CI). El modelo
+(`model.joblib`) sigue en disco: cada despliegue lo reentrena en el build.
 
 | Tabla | Columnas | Escribe | Lee |
 |---|---|---|---|
@@ -372,8 +378,10 @@ ejecuciones antiguas se leen igual (sin explicación ni resumen).
 `DATASET_PATH`, `DATABASE_URL`, `MODEL_PATH`, `REPORTS_DIR`, `AI_PROVIDER` (`mock` por defecto | `nvidia`),
 `AI_MOCK_MODE` (`ok` por defecto | `down` | `timeout`; solo con el mock: provoca los fallos del proveedor sin red),
 `NVIDIA_API_KEY`, `NVIDIA_MODEL`, `LOG_LEVEL`, `PIPELINE_TOKEN` (secreto de `POST /pipeline/run`; vacío = desactivado).
-Plantilla en `.env.example`. Con `AI_PROVIDER=nvidia` y sin clave, la
-configuración es inválida (exit code `2`).
+Plantilla en `.env.example`, que también lista las variables que no lee `Settings`: `API_URL` (el dashboard, solo
+del entorno del proceso, nunca de `.env`), `PORT` (la pone Render), las de los scripts y las de GitHub Actions; un
+test comprueba que están todas las de `Settings` y `API_URL`. Todas son opcionales: sin ninguna, la API y el dashboard arrancan (IA mock).
+Con `AI_PROVIDER=nvidia` y sin clave, la configuración es inválida (exit code `2`).
 
 ---
 
@@ -394,6 +402,8 @@ energy_forecast/       # raíz del repositorio
                        # api_client.py (HTTP), shaping.py, ops.py y charts.py (lógica pura, con tests), state.py (caché)
   models/              # model.joblib (no versionado)
   reports/             # metrics.json, forecast_<origen>.json
-  scripts/             # run_pipeline.sh (cron)
+  scripts/             # run_pipeline.sh (cron), trigger_pipeline.sh (Actions), smoke_test.py (comprobación del despliegue)
   tests/               # domain/ services/ infrastructure/ cli/ + fakes.py, conftest.py, test_integration.py
+  render.yaml          # despliegue en Render (Blueprint, paso 5.4)
+  Dockerfile, docker-compose.yml, .dockerignore   # alternativa local al despliegue (paso 5.5): mismos comandos
 ```

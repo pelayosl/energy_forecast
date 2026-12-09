@@ -5,21 +5,19 @@ import pandas as pd
 import pytest
 
 from energy_forecast.domain.validator import REJECTION_REASON_COLUMN, validate_observations
-from energy_forecast.infrastructure.db import create_db_engine, init_schema
 from energy_forecast.infrastructure.repositories import SqlRejectedObservationRepository
-from tests.conftest import DUPLICATED_ROWS, INVALID_FLAG_ROW
+from tests.conftest import DUPLICATED_ROWS, INVALID_FLAG_ROW, SQL_BACKENDS, make_sql_engine
 from tests.fakes import InMemoryRejectedObservationRepository
 
 ROW_FIELDS = {"row_index", "rejection_reason", "raw"}
 
 
-@pytest.fixture(params=["sql", "memory"])
+@pytest.fixture(params=[*SQL_BACKENDS, "memory"])
 def repo(request, tmp_path):
     if request.param == "memory":
         yield InMemoryRejectedObservationRepository()
         return
-    engine = create_db_engine(f"sqlite:///{(tmp_path / 'energy.db').as_posix()}")
-    init_schema(engine)
+    engine = make_sql_engine(request.param, tmp_path)
     yield SqlRejectedObservationRepository(engine)
     engine.dispose()
 
