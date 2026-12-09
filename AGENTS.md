@@ -26,6 +26,7 @@ python -m streamlit run dashboard/app.py    # dashboard on :8501 (API_URL, defau
 # Production (Render): the same commands plus `--host 0.0.0.0 --port $PORT` (API) and
 # `--server.port $PORT --server.address 0.0.0.0` (dashboard); no other difference
 python scripts/smoke_test.py http://localhost:8000   # smoke test of a running API (stdlib only; exit 0 = usable)
+docker compose up --build -d --wait          # local fallback: bootstrap + API (:8000) + dashboard (:8501), same commands
 ```
 
 Tests need no keys or network: `AI_PROVIDER=mock` is the default and external clients have fakes in `tests/fakes.py`.

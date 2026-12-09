@@ -1,0 +1,79 @@
+# Local fallback for the Render deploy (step 5.5, decided by the user): `docker compose up --build`, then
+# the dashboard on http://localhost:8501 and the API on http://localhost:8000.
+#
+# - `bootstrap` runs once before the API: it ingests the published CSV and retrains, as every Render build does, so
+#   a code change never runs with a model trained by older code. If that fails (e.g. offline) but a model from an
+#   earlier `up` exists, it still exits 0 and the API starts on the data and model already in the volumes.
+# - Data, model and reports live in named volumes: they survive `down` + `up`; `down -v` starts from scratch.
+# - `.env` is optional: if it exists, its settings apply (e.g. AI_PROVIDER=nvidia + NVIDIA_API_KEY, PIPELINE_TOKEN);
+#   it is read at runtime and never copied into the image (.dockerignore). Without it, the AI is the mock.
+# - DATABASE_URL and DATASET_PATH are fixed here, above `.env`: the containers always use their own SQLite and
+#   download the release CSV, never the deployed Neon database or a CSV path that only exists on the host; the
+#   model and reports paths are fixed too, to the volumes (a host path from `.env` would not exist in Linux).
+# Needs Docker Compose 2.24+ (optional `env_file`).
+
+x-app: &app
+  image: energy-forecast:local   # built once, by `bootstrap`; the other services reuse it
+  pull_policy: never
+  env_file:
+    - path: .env
+      required: false
+
+x-state: &state
+  - data:/app/data
+  - models:/app/models
+  - reports:/app/reports
+
+x-env: &env
+  DATABASE_URL: sqlite:///data/energy.db
+  DATASET_PATH: https://github.com/pelayosl/dsia-dataset/releases/download/dataset-latest/energy_weather_es_hourly.csv
+  MODEL_PATH: models/model.joblib
+  REPORTS_DIR: reports
+
+services:
+  bootstrap:
+    <<: *app
+    build: .
+    command: sh -c "python -m energy_forecast.cli.bootstrap_data --retrain || test -f models/model.joblib"
+    restart: "no"
+    environment: *env
+    volumes: *state
+
+  api:
+    <<: *app
+    command: python -m uvicorn energy_forecast.api.app:create_app --factory --no-access-log --host 0.0.0.0 --port 8000
+    environment: *env
+    volumes: *state
+    ports:
+      - "8000:8000"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    healthcheck:  # no curl in the slim image: the stdlib does the request
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 30s
+
+  dashboard:
+    <<: *app
+    command: python -m streamlit run dashboard/app.py --server.port 8501 --server.address 0.0.0.0
+    environment:
+      API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 20s
+
+volumes:
+  data:
+  models:
+  reports:

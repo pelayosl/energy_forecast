@@ -280,6 +280,29 @@ Smoke OK
 El `POST /forecast` guarda una previsión (la que necesita un despliegue recién hecho) y, con `AI_PROVIDER=nvidia`,
 hace una llamada de pago a la IA.
 
+**Con Docker (alternativa local al despliegue).** Si Render falla, el mismo producto arranca con un solo comando
+([`docker-compose.yml`](docker-compose.yml), una imagen [`Dockerfile`](Dockerfile) con Python 3.12 y los mismos
+comandos de arranque que en Render; requiere Docker Compose 2.24 o posterior):
+
+```bash
+docker compose up --build -d --wait   # dashboard en http://localhost:8501, API en http://localhost:8000
+python scripts/smoke_test.py http://localhost:8000
+docker compose down                    # conserva datos y modelo (volúmenes); `down -v` empieza de cero
+```
+
+- Un servicio `bootstrap` se ejecuta una vez antes de la API: ingiere el CSV publicado y reentrena, como cada build
+  de Render, para que un cambio de código no use un modelo entrenado con el código anterior. Sin red (p. ej. una demo
+  offline), si ya hay un modelo de un `up` anterior, la API arranca con los datos y el modelo de los volúmenes.
+- Datos (SQLite), modelo e informes viven en volúmenes con nombre. El compose también fija `MODEL_PATH` y
+  `REPORTS_DIR` a esos volúmenes.
+- `.env` es opcional y se lee al arrancar, nunca se copia a la imagen (`.dockerignore`): con él, por ejemplo,
+  `AI_PROVIDER=nvidia` y su clave; sin él, la IA es el mock.
+- `DATABASE_URL` y `DATASET_PATH` los fija el compose por encima de `.env`, para que los contenedores nunca usen la
+  base de datos desplegada (Neon) ni una ruta del CSV que solo existe en el host.
+
+Ensayo (2026-12-09, desde cero): todo arriba y sano en ~2 min, incluida la imagen; `Smoke OK`; las dos vistas del
+dashboard sin errores contra la API del compose; tras `down` + `up` sigue la última previsión.
+
 El dashboard solo habla HTTP con la API de `API_URL` (por defecto `http://localhost:8000`); ver
 [`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (previsión de 24 h, picos, comparación con
 la semana anterior, explicación IA e histórico) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del

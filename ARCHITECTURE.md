@@ -404,4 +404,6 @@ energy_forecast/       # raíz del repositorio
   reports/             # metrics.json, forecast_<origen>.json
   scripts/             # run_pipeline.sh (cron), trigger_pipeline.sh (Actions), smoke_test.py (comprobación del despliegue)
   tests/               # domain/ services/ infrastructure/ cli/ + fakes.py, conftest.py, test_integration.py
+  render.yaml          # despliegue en Render (Blueprint, paso 5.4)
+  Dockerfile, docker-compose.yml, .dockerignore   # alternativa local al despliegue (paso 5.5): mismos comandos
 ```

@@ -1,0 +1,21 @@
+# Docker build context (step 5.5): only the code and requirements enter the image.
+# Secrets: .env stays on the host; compose passes it to the containers at runtime (never baked in).
+.env
+.env.*
+# Local state: the containers build their own (bootstrap service + volumes)
+data
+models
+reports
+logs
+# Tooling, history and docs the image does not need
+.git
+.github
+.venv
+.claude
+.pytest_cache
+.coverage
+**/__pycache__
+**/*.py[cod]
+tests
+docs
+*.md
