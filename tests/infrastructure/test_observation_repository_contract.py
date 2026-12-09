@@ -9,18 +9,17 @@ import pytest
 
 from energy_forecast.domain.schema import REQUIRED_COLUMNS
 from energy_forecast.domain.validator import validate_observations
-from energy_forecast.infrastructure.db import create_db_engine, init_schema
 from energy_forecast.infrastructure.repositories import SqlObservationRepository
+from tests.conftest import SQL_BACKENDS, make_sql_engine
 from tests.fakes import InMemoryObservationRepository
 
 
-@pytest.fixture(params=["sql", "memory"])
+@pytest.fixture(params=[*SQL_BACKENDS, "memory"])
 def repo(request, tmp_path):
     if request.param == "memory":
         yield InMemoryObservationRepository()
         return
-    engine = create_db_engine(f"sqlite:///{(tmp_path / 'energy.db').as_posix()}")
-    init_schema(engine)
+    engine = make_sql_engine(request.param, tmp_path)
     yield SqlObservationRepository(engine)
     engine.dispose()
 

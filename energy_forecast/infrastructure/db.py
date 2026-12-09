@@ -94,8 +94,12 @@ pipeline_runs = Table(
 )
 
 
+POSTGRES_BACKENDS = ("postgresql", "postgres")
+POSTGRES_DRIVER = "psycopg"  # psycopg 3 (`requirements.txt`)
+
+
 def create_db_engine(database_url: str, read_only: bool = False) -> Engine:
-    """Creates the engine from `DATABASE_URL` (SQLite locally; Postgres possible in Project III).
+    """Creates the engine from `DATABASE_URL`: SQLite locally, Postgres (Neon) when deployed (step 5.4b).
 
     For a SQLite file, its folder is created if it does not exist, and connections are not pooled (`NullPool`):
     each one is closed when released, so no open file handles are left behind if the engine is never
@@ -103,6 +107,8 @@ def create_db_engine(database_url: str, read_only: bool = False) -> Engine:
 
     `read_only` (for `/health`): a SQLite file is opened in `mode=ro` and nothing is created, neither the folder
     nor the file, so connecting fails if the database does not exist yet. Other databases are not changed.
+
+    Postgres URLs without a driver use psycopg 3, and connections are checked before use (`pool_pre_ping`).
     """
     url = make_url(database_url)
     if url.get_backend_name() == "sqlite" and url.database not in (None, "", ":memory:"):
@@ -114,6 +120,14 @@ def create_db_engine(database_url: str, read_only: bool = False) -> Engine:
             )
         path.parent.mkdir(parents=True, exist_ok=True)
         return create_engine(url, poolclass=NullPool) # NullPool closes the connection when released
+    if url.get_backend_name() in POSTGRES_BACKENDS:
+        # `postgresql://` / `postgres://` (as Neon and most providers give it) → the installed psycopg 3 driver.
+        # SQLAlchemy only knows `postgresql`, so the `postgres` alias is renamed even with an explicit driver.
+        driver = url.get_driver_name() if "+" in url.drivername else POSTGRES_DRIVER
+        url = url.set(drivername=f"postgresql+{driver}")
+        # A free Postgres (Neon) suspends when idle and drops open connections: test each one on checkout.
+        # Bounded pool (well under Neon's limit) with a short wait: a busy pool fails in 10 s instead of 30 s
+        return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5, pool_timeout=10)
     return create_engine(url)
 
 

@@ -28,14 +28,14 @@ from energy_forecast.infrastructure.repositories import (
     SqlPipelineRunRepository,
     SqlPredictionRepository,
 )
+from tests.conftest import SQL_BACKENDS, make_sql_engine
 
 ORIGIN = datetime(2026, 11, 10, 23, tzinfo=timezone.utc)
 
 
-@pytest.fixture
-def engine(tmp_path):
-    engine = create_db_engine(f"sqlite:///{(tmp_path / 'db' / 'energy.db').as_posix()}")
-    init_schema(engine)
+@pytest.fixture(params=SQL_BACKENDS)
+def engine(request, tmp_path):
+    engine = make_sql_engine(request.param, tmp_path)
     yield engine
     engine.dispose()  # releases the SQLite file (needed on Windows)
 

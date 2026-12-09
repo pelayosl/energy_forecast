@@ -6,8 +6,8 @@ import pytest
 
 from energy_forecast.domain.models import Forecast, ForecastSummary, HourlyPrediction
 from energy_forecast.domain.schema import HORIZON_HOURS
-from energy_forecast.infrastructure.db import create_db_engine, init_schema
 from energy_forecast.infrastructure.repositories import PREDICTION_COLUMNS, SqlPredictionRepository
+from tests.conftest import SQL_BACKENDS, make_sql_engine
 from tests.fakes import InMemoryPredictionRepository
 
 ORIGIN = datetime(2026, 11, 12, 0, 0, tzinfo=timezone.utc)
@@ -21,13 +21,12 @@ def make_forecast(origin: datetime = ORIGIN, model_version: str = "hgb-test") ->
     return Forecast(origin=origin, predictions=predictions, model_version=model_version)
 
 
-@pytest.fixture(params=["sql", "memory"])
+@pytest.fixture(params=[*SQL_BACKENDS, "memory"])
 def repo(request, tmp_path):
     if request.param == "memory":
         yield InMemoryPredictionRepository()
         return
-    engine = create_db_engine(f"sqlite:///{(tmp_path / 'energy.db').as_posix()}")
-    init_schema(engine)
+    engine = make_sql_engine(request.param, tmp_path)
     yield SqlPredictionRepository(engine)
     engine.dispose()
 

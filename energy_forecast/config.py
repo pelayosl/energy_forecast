@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_DIR = Path(__file__).parents[1]
@@ -26,7 +26,8 @@ class Settings(BaseSettings):
     )
 
     dataset_path: str = "data/energy_weather_es_hourly.csv"
-    database_url: str = "sqlite:///data/energy.db"
+    # `repr=False`: a Postgres URL carries the password (Neon); it is still read normally where it is needed
+    database_url: str = Field(default="sqlite:///data/energy.db", repr=False)
     model_path: Path = Path("models/model.joblib")
     reports_dir: Path = Path("reports")
     ai_provider: Literal["mock", "nvidia"] = "mock"
