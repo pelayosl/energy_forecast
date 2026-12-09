@@ -9,6 +9,7 @@
 | Para qué | Redactar la explicación de la previsión a partir de un resumen numérico (`ForecastSummary`). No calcula cifras |
 | Tests y CI | `AI_PROVIDER=mock`: plantilla determinista, sin red ni clave |
 | Si falla | `/forecast` usa el texto del mock; `/explain` devuelve 502/504 |
+| Límites | `max_tokens=400`, *timeout* de 20 s; `POST /forecast` y `/explain` comparten 6 llamadas por minuto (paso 6.4) |
 
 - **Por qué no Hugging Face:** el modelo del curso no tenía proveedor de inferencia activo (noviembre de 2026) y las
   cuentas gratuitas ya no traen créditos. NVIDIA es gratuito para prototipos y admite el mismo `InferenceClient`.
@@ -19,11 +20,53 @@
 ## IA como asistente de desarrollo
 
 - **Proyecto II:** asistentes de código para librerías desconocidas, tests, revisión de capas y documentación.
-- **Proyecto III:** Claude Code (`claude-opus-5-5`) en todos los pasos, con el protocolo de
+- **Proyecto III:** Claude Code (`claude-opus-5-5`, extensión de VS Code) en todos los pasos, con el protocolo de
   [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md) §6: plan → tests primero → implementación → `/code-review` → entrada
-  aquí. Contexto en [`AGENTS.md`](AGENTS.md), permisos y hook en `.claude/`. **El usuario decide** los cambios de
-  contrato y de diseño y hace todos los commits, push y PR.
+  aquí. **El usuario decide** los cambios de contrato y de diseño y hace todos los commits, push y PR.
 - Criterio: nada generado por la IA se acepta sin revisarlo y pasar los tests.
+
+### Herramientas
+
+| Herramienta | Para qué | Paso |
+|---|---|---|
+| Claude Code (`claude-opus-5-5`) | Código, tests y documentación de todos los pasos; subagentes para las reviews | Todos |
+| `/code-review` (integrado) | Review del diff de cada paso y, en el 6.4, de todo el proyecto desde `591a240` | Todos |
+| `/security-review` (integrado) | Pensado para el 6.4; no arrancó (el clon no tiene `origin/HEAD`) y la revisión fue manual | 6.4 |
+| Skills oficiales de FastAPI y Streamlit | Convenciones de la versión instalada; se ignoran los consejos que chocan con D2/D4 | 1.0, 3.0 |
+| Skills propias `step-start` / `step-finish` | Abrir y cerrar cada paso con el mismo protocolo (`.claude/skills/`) | 0.2 en adelante |
+| Plugin de Render (MCP) | Blueprint, variables de entorno, *deploys* y logs del despliegue | 5.0–5.6 |
+| `gh` (solo lectura) | Estado de PRs y de los workflows de CI | Todos |
+| `npx @mermaid-js/mermaid-cli` | Exportar el diagrama del sistema a SVG/PNG, sin dependencia nueva | 6.1 |
+
+### Flujo agéntico
+
+- **Contexto:** [`AGENTS.md`](AGENTS.md) es la única fuente para cualquier agente (comandos, capas, convenciones y
+  lo que nunca debe hacer); `CLAUDE.md` lo importa y añade lo propio de Claude Code.
+- **Permisos** (`.claude/settings.json`): sin preguntar solo lo de lectura (`git status/diff/log`, `gh pr/run view`)
+  y `pytest`; `.env` denegado para `Read` y `Edit`; todo lo demás pide permiso. Lección: denegar `Read` no cubre la
+  shell, y dos subagentes de review leyeron líneas no secretas de `.env` con `grep` (6.3, 6.4).
+- **Hook:** tras cada `Write`/`Edit` corre la suite rápida en segundo plano y solo avisa si falla. El agente editó
+  muchas veces con scripts (para conservar los finales de línea CRLF/LF), que no lo disparan: por eso cada paso se
+  cierra lanzando la suite a mano.
+- **Ramas y commits:** una rama por fase (`phase0/…` a `phase6/release`) y una PR por fase a `main`; uno o varios
+  commits por paso, siempre hechos por el usuario con el plan de commits que deja el agente.
+- **Decisiones:** el agente recomienda con opciones y el usuario elige; las entradas con "Decisiones del usuario"
+  las registran (contratos, fuentes de datos, despliegue, encuadre de negocio, límites de gasto).
+- **Review:** cada paso termina con `/code-review` sobre su diff; lo real se corrige con un test que falla antes, y
+  lo rechazado queda anotado con el motivo.
+
+### Aceptado y rechazado
+
+| | Ejemplos |
+|---|---|
+| **Aceptado tras revisarlo** | Casi todo el código, los tests y los borradores de la documentación; la mayoría de hallazgos de las reviews, cada uno con su test |
+| **Rechazado de las herramientas** | Skills comunitarias y CodeRabbit; de las skills oficiales, FastAPI Cloud, CLI `fastapi`, uv, OpenTelemetry, SQLModel, `st.connection` y `secrets.toml` |
+| **Rechazado de las reviews** | Hallazgos que eran de pasos posteriores o describían código ya cambiado (4 en el 6.4); quitar `ApiClient.forecast` (lo usan los tests); el bloqueo común del límite de llamadas (decisión del usuario) |
+| **Cambiado por el usuario** | El encuadre de negocio (operación del día en curso, no mercado diario), límite de llamadas en vez de token, sin guion de demo (la presentación ya se hizo) |
+
+**Errores del propio agente** (anotados en cada paso): afirmaciones sin comprobar en borradores de la
+documentación, lanzar tests de pago sin `-m "not integration"`, finales de línea mezclados que inflaban los diffs, y
+producir material (guion y capturas de la demo) sin preguntar si seguía haciendo falta.
 
 ## Registro por paso (Proyecto III)
 
@@ -425,3 +468,10 @@
 - Error del agente: lanzó una vez el test de pago de NVIDIA sin `-m "not integration"`; los subagentes de review
   volvieron a leer `.env` (la línea `LOG_LEVEL`).
 - Verificación: 987 passed; integración 3 passed; test real de NVIDIA en verde con 400 *tokens*.
+
+### 6.5 — AI_USAGE final
+- Hecho: resumen de herramientas, flujo agéntico (contexto, permisos, hook, ramas, decisiones, review) y aceptado /
+  rechazado al principio del fichero; límites de la IA del sistema al día con el 6.4.
+- Lección anotada: el `deny` de `Read(./.env)` no cubre la shell.
+- Review (0): sin hallazgos; cada afirmación del resumen contrastada con las entradas por paso.
+- Verificación: 987 passed.
