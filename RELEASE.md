@@ -6,7 +6,7 @@ Entrega final del Proyecto III de DSIA: qué contiene la versión y qué problem
 
 | | |
 |---|---|
-| Versión | `1.0.0` (tag `v1.0.0`, se crea en el paso 6.6 del plan). Candidata anterior: `0.9.0rc1` (`v0.9.0-rc1`) |
+| Versión | `1.0.0` (tag `v1.0.0`). Candidata anterior: `0.9.0rc1` (`v0.9.0-rc1`) |
 | Dashboard | https://energy-forecast-dashboard-6n6k.onrender.com |
 | API | https://energy-forecast-api-6n6k.onrender.com (`/docs`; `/health` devuelve la versión desplegada) |
 | Código | https://github.com/pelayosl/energy_forecast (rama `main`; cada merge se despliega solo en Render) |
@@ -46,7 +46,7 @@ Proyecto III añade:
 ## Comprobación hecha (2026-12-09)
 
 - Docker desde cero con el código actual: todo sano en 35 s, `Smoke OK`, dashboard respondiendo.
-- Despliegue: `/health` en `ok` con todos los checks, dashboard respondiendo (aún `0.9.0rc1`: la fase 6 se despliega
-  al hacer merge).
+- Despliegue de `1.0.0` al hacer merge en `main`: se da por bueno con
+  `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com --expect-version 1.0.0`.
 - Fallo controlado en local (`AI_MOCK_MODE=down`): 502 `upstream_error` con su `request_id`, la misma línea en el log
   de la API y el proveedor IA *Degraded* en *Operations*.

@@ -494,7 +494,7 @@ Render, plan gratuito, región Frankfurt. Todo está declarado en el Blueprint [
 |---|---|
 | API | https://energy-forecast-api-6n6k.onrender.com (`/docs`, `/health`) |
 | Dashboard | https://energy-forecast-dashboard-6n6k.onrender.com |
-| Versión | `0.9.0rc1` (tag `v0.9.0-rc1`); la devuelve `/health` en `version` |
+| Versión | `1.0.0` (tag `v1.0.0`; candidata anterior `0.9.0rc1`); la devuelve `/health` en `version` |
 | Rama desplegada | `main` (la del Blueprint): cada merge en ella se despliega solo; las ramas de fase no |
 | Build (API) | `pip install -r requirements.txt && python -m energy_forecast.cli.bootstrap_data`: ingiere el CSV publicado en Neon (sin duplicar) y entrena el modelo |
 | Arranque | los comandos de [API y dashboard](#api-y-dashboard) con `--host 0.0.0.0 --port $PORT` |
@@ -517,10 +517,10 @@ En GitHub, además, la variable `PROD_URL` (la URL de la API) la usan `daily-pip
    tabla (un test comprueba que coinciden).
 2. Hacer commit y push a la rama desplegada: Render construye y despliega solo.
 3. Crear y subir el tag: `v` + la versión, con `rcN` escrito `-rcN` (`0.9.0rc1` → `v0.9.0-rc1`, `1.0.0` → `v1.0.0`):
-   `git tag v0.9.0-rc1 && git push origin v0.9.0-rc1`.
+   `git tag v1.0.0 && git push origin v1.0.0`.
 4. Cuando el despliegue esté *Live* en Render, pasar el smoke test con la versión esperada; falla si sigue en marcha la
    anterior (Render la mantiene mientras construye la nueva):
-   `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com --expect-version 0.9.0rc1`.
+   `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com --expect-version 1.0.0`.
 
 **Volver atrás (rollback).**
 

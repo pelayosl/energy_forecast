@@ -475,3 +475,7 @@ producir material (guion y capturas de la demo) sin preguntar si seguía haciend
 - Lección anotada: el `deny` de `Read(./.env)` no cubre la shell.
 - Review (0): sin hallazgos; cada afirmación del resumen contrastada con las entradas por paso.
 - Verificación: 987 passed.
+
+### 6.6 — Versión 1.0.0
+- Hecho: `__version__`, fila *Versión* del README y RELEASE en `1.0.0`; texto de la PR de la fase 6.
+- Decisiones del usuario: merge, tag `v1.0.0` y push, que hace el usuario; el agente comprueba el despliegue.
