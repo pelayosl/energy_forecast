@@ -331,3 +331,14 @@
 - Verificación: 8 tests nuevos (primero en rojo); `docker compose up` desde cero: `Smoke OK`, las dos vistas del
   dashboard sin errores contra la API del compose, la previsión sigue tras `down` + `up` y, con el CSV inaccesible,
   la API arranca con el modelo del volumen.
+
+### 5.6 — Release candidate y ensayo de rollback
+- Hecho: versión `0.9.0rc1` (tag `v0.9.0-rc1`) visible en `/health`; sección "Despliegue" del README con URL, build,
+  variables, arranque, smoke, publicación y rollback; `smoke_test.py --expect-version` para no validar el deploy viejo.
+- Decisiones del usuario: creó y subió el tag; hizo el rollback y reactivó el auto-deploy desde el dashboard de Render.
+- Review (7): 6 corregidos (`--expect-version`, regla del tag con `-rcN`, test atado a la fila *Versión*, mensaje claro
+  si falta la sección, rollback del dashboard, comentario de versión genérico). Rechazado: "las variables no vuelven
+  atrás" (la documentación de Render dice que sí).
+- Verificación: 879 passed; ensayo real: rollback en 51 s sin build (`0.1.0` en `/health`), vuelta a `0.9.0rc1` con
+  *Deploy latest commit* (reactivar el auto-deploy no desplegaba, al contrario que la documentación); el
+  `POST /forecast` falló por la cuota diaria de Open-Meteo agotada en la IP compartida de Render.
