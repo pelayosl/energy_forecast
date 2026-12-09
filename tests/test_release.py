@@ -13,9 +13,14 @@ def git_tag(version: str) -> str:
     return "v" + re.sub(r"(rc\d+)$", r"-\1", version)
 
 
-def deploy_section() -> str:
+def version_row() -> str:
+    """The *Versión* row of the table in the README's `## Despliegue` section."""
     readme = (PROJECT_DIR / "README.md").read_text(encoding="utf-8")
-    return readme.split("\n## Despliegue\n", 1)[1].split("\n## ", 1)[0]
+    assert "\n## Despliegue\n" in readme, "README.md has no '## Despliegue' section"
+    section = readme.split("\n## Despliegue\n", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in section.splitlines() if line.startswith("| Versión |")]
+    assert len(rows) == 1, "the '## Despliegue' table needs exactly one '| Versión |' row"
+    return rows[0]
 
 
 def test_the_version_is_a_release_version():
@@ -28,5 +33,6 @@ def test_the_tag_name_follows_the_version():
 
 
 def test_the_readme_documents_the_version_in_the_code():
-    section = deploy_section()
-    assert f"`{__version__}`" in section and f"`{git_tag(__version__)}`" in section
+    row = version_row()
+    assert f"`{__version__}`" in row
+    assert f"`{git_tag(__version__)}`" in row

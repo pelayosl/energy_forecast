@@ -443,17 +443,36 @@ En GitHub, además, la variable `PROD_URL` (la URL de la API) la usan `daily-pip
 1. Subir `__version__` en [`energy_forecast/__init__.py`](energy_forecast/__init__.py) y la fila *Versión* de esta
    tabla (un test comprueba que coinciden).
 2. Hacer commit y push a la rama desplegada: Render construye y despliega solo.
-3. `git tag v<versión> && git push origin v<versión>`.
-4. Pasar el smoke test: `/health` debe devolver la versión nueva.
+3. Crear y subir el tag: `v` + la versión, con `rcN` escrito `-rcN` (`0.9.0rc1` → `v0.9.0-rc1`, `1.0.0` → `v1.0.0`):
+   `git tag v0.9.0-rc1 && git push origin v0.9.0-rc1`.
+4. Cuando el despliegue esté *Live* en Render, pasar el smoke test con la versión esperada; falla si sigue en marcha la
+   anterior (Render la mantiene mientras construye la nueva):
+   `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com --expect-version 0.9.0rc1`.
 
 **Volver atrás (rollback).**
 
 1. En Render, API → *Events* (o *Deploys*) → el último despliegue bueno → **Rollback** → *Rollback to this deploy*.
    Reutiliza el build de ese despliegue sin reconstruir, con su código, su modelo y sus variables.
-2. Pasar el smoke test: `/health` debe devolver la versión anterior.
+2. Pasar el smoke test con `--expect-version <versión anterior>`.
 3. Un rollback desde el dashboard **desactiva el auto-deploy**, para que el siguiente commit no deshaga la vuelta
-   atrás. Cuando el arreglo esté en la rama, en *Settings* → *Auto-Deploy* → **On Commit**; Render despliega entonces
-   el último commit.
+   atrás. Para volver a la versión nueva (o cuando el arreglo esté en la rama): *Settings* → *Auto-Deploy* →
+   **On Commit** → *Save Changes*, y después **Manual Deploy → Deploy latest commit**. Reactivar el auto-deploy no
+   despliega nada por sí solo; los commits siguientes sí se despliegan solos.
+
+**Ensayo del rollback (2026-12-09, API).**
+
+| Hora (UTC) | Paso | Resultado |
+|---|---|---|
+| 12:08 | Despliegue de `v0.9.0-rc1` (commit `cb444d4`, build completo ~2,5 min) | `Smoke OK`, `/health` con versión `0.9.0rc1` |
+| 12:28 | Rollback al despliegue anterior (commit `6864dfa`) desde el dashboard | En marcha en **51 s** (sin build); `/health` con `0.1.0`, `model` y `database` en `ok`; auto-deploy desactivado |
+| 12:36 | Auto-deploy activado de nuevo + *Deploy latest commit* | `0.9.0rc1` otra vez en 2 min (con build) |
+
+Durante el ensayo, el `POST /forecast` del smoke test falló dos veces con 502: Open-Meteo respondió 429 *Daily API
+request limit exceeded*. La cuota diaria por IP la consumen otros usuarios de Render que comparten la IP de salida;
+no es un fallo de la versión. Los checks de salud, modelo, base de datos y métricas pasaron en las dos versiones.
+
+El dashboard se despliega desde la misma rama, pero solo habla HTTP con la API: basta con volver atrás la API, salvo
+que la versión nueva cambiara un contrato que el dashboard use; entonces se vuelve atrás también el dashboard, igual.
 
 Neon no vuelve atrás con el código: un rollback solo es seguro mientras el esquema no cambie de forma incompatible.
 Hoy solo se añaden tablas, nunca se quitan ni se cambian columnas.
@@ -494,6 +513,8 @@ versionada, sin red. Las llamadas reales a Open-Meteo y NVIDIA solo se prueban e
 - **Open-Meteo limita por IP** y las IP de salida de Render son compartidas: a ratos responde 429. La API lo devuelve
   en el momento como 502 con el motivo de Open-Meteo (antes se quedaba esperando el `Retry-After`); basta con
   reintentar más tarde. Si coincide con la ejecución diaria, el job de Actions sale en rojo y se puede relanzar a mano.
+  A veces se agota la **cuota diaria** de esa IP (visto el 2026-12-09): entonces `POST /forecast` falla hasta el día
+  siguiente, pero la última previsión guardada (`/forecast/latest`, la que muestra el dashboard) sigue disponible.
 - **Datos persistentes en Neon** (Postgres gratuito): previsiones, ejecuciones y datos nuevos sobreviven a reinicios y
   a que el servicio se duerma. El modelo vive en el disco efímero y se reentrena en cada despliegue (versión nueva).
 

@@ -228,6 +228,37 @@ def test_a_boolean_test_mae_fails(capsys):
     assert code == 1 and "FAIL metrics" in out
 
 
+def test_the_expected_version_passes_when_it_is_the_live_one(capsys):
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("POST", "/forecast"): (200, forecast_body()),
+                    ("GET", "/metrics"): (200, METRICS_OK)})
+
+    code, out = run(fetch, capsys, expect_version=HEALTH_OK["version"])
+
+    assert code == 0 and "PASS health" in out
+
+
+def test_another_live_version_fails_the_health_check(capsys):
+    # Arrange: right after a push the old deploy is still live; without this check its Smoke OK would look like the
+    # new release's
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("POST", "/forecast"): (200, forecast_body()),
+                    ("GET", "/metrics"): (200, METRICS_OK)})
+
+    # Act
+    code, out = run(fetch, capsys, expect_version="9.9.9")
+
+    # Assert
+    assert code == 1
+    assert f"FAIL health: version {HEALTH_OK['version']} is live, expected 9.9.9" in out
+
+
+def test_main_passes_the_expected_version(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(smoke, "run", lambda fetch, **kwargs: seen.update(kwargs) or 0)
+
+    assert smoke.main(["https://api.example", "--expect-version", "0.9.0rc1"]) == 0
+    assert seen["expect_version"] == "0.9.0rc1"
+
+
 def test_wake_never_waits_past_its_timeout(capsys):
     # Arrange: each attempt takes 8 s; the retry delay must be cut to the time left
     now, sleeps = [0.0], []

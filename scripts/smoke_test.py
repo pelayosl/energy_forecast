@@ -1,6 +1,6 @@
 """Smoke test of a running API: is this deploy usable? (step 5.3)
 
-Usage: python scripts/smoke_test.py BASE_URL [--wake-timeout SECONDS]
+Usage: python scripts/smoke_test.py BASE_URL [--wake-timeout SECONDS] [--expect-version VERSION]
    e.g. python scripts/smoke_test.py https://<api>.onrender.com
 
 Checks, in order (each line printed with the call's request_id, to find it in the API log):
@@ -135,8 +135,11 @@ def wake(fetch: Fetch, timeout: float, sleep: Callable[[float], None],
     raise CheckFailed(f"/health did not answer 200 within {timeout:.0f} s ({attempts} attempts); last: {last}")
 
 
-def check_health(response: Response) -> tuple[str, list[str]]:
+def check_health(response: Response, expect_version: str | None = None) -> tuple[str, list[str]]:
     body = expect_200(response)
+    if expect_version is not None and body["version"] != expect_version:
+        # Render keeps the old deploy live while the new one builds: its health says nothing about the new release
+        raise CheckFailed(f"version {body['version']} is live, expected {expect_version} (is the new deploy live yet?)")
     checks = body["checks"]
     for name in REQUIRED_CHECKS:
         if checks[name]["status"] != "ok":
@@ -177,8 +180,11 @@ def check_metrics(response: Response) -> str:
 
 
 def run(fetch: Fetch, wake_timeout: float = WAKE_TIMEOUT_S, sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic) -> int:
-    """Runs every check and prints one line each; 0 if all passed, 1 otherwise."""
+        clock: Callable[[], float] = time.monotonic, expect_version: str | None = None) -> int:
+    """Runs every check and prints one line each; 0 if all passed, 1 otherwise.
+
+    `expect_version`: the health check also fails unless `/health` reports this version (after a release).
+    """
     failures = 0
 
     def report(name: str, check: Callable[[], str]) -> None:
@@ -204,7 +210,7 @@ def run(fetch: Fetch, wake_timeout: float = WAKE_TIMEOUT_S, sleep: Callable[[flo
     print(f"PASS wake: {waited}")
 
     def health_check() -> str:
-        summary, warnings = check_health(health)
+        summary, warnings = check_health(health, expect_version)
         for warning in warnings:
             print(f"WARN {warning}")
         return summary
@@ -228,11 +234,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("base_url", help="Base URL of the API, e.g. https://<api>.onrender.com")
     parser.add_argument("--wake-timeout", type=positive_seconds, default=WAKE_TIMEOUT_S,
                         help=f"Seconds to wait for /health to answer (default {WAKE_TIMEOUT_S}).")
+    parser.add_argument("--expect-version", metavar="VERSION",
+                        help="Fail unless /health reports this version, e.g. 0.9.0rc1 (checks a release is live).")
     args = parser.parse_args(argv)
     url = urlparse(args.base_url)
     if url.scheme not in ("http", "https") or not url.netloc:
         parser.error(f"BASE_URL must start with http:// or https://, got {args.base_url!r}")
-    return run(urllib_fetch(args.base_url.rstrip("/")), wake_timeout=args.wake_timeout)
+    return run(urllib_fetch(args.base_url.rstrip("/")), wake_timeout=args.wake_timeout,
+               expect_version=args.expect_version)
 
 
 if __name__ == "__main__":
