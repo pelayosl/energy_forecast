@@ -2,8 +2,11 @@
 # the dashboard on http://localhost:8501 and the API on http://localhost:8000.
 #
 # - `bootstrap` runs once before the API: it ingests the published CSV and retrains, as every Render build does, so
-#   a code change never runs with a model trained by older code. If that fails (e.g. offline) but a model from an
-#   earlier `up` exists, it still exits 0 and the API starts on the data and model already in the volumes.
+#   a code change never runs with a model trained by older code, then stores one forecast (on Render the daily
+#   pipeline does it; the dashboard no longer runs forecasts, step 6.0). That forecast calls Open-Meteo and, with
+#   AI_PROVIDER=nvidia in `.env`, makes one paid AI call per `up`. If any of it fails (e.g. offline) but a model from
+#   an earlier `up` exists, it still exits 0 and the API starts on what the volumes hold (`docker compose logs
+#   bootstrap` shows the error).
 # - Data, model and reports live in named volumes: they survive `down` + `up`; `down -v` starts from scratch.
 # - `.env` is optional: if it exists, its settings apply (e.g. AI_PROVIDER=nvidia + NVIDIA_API_KEY, PIPELINE_TOKEN);
 #   it is read at runtime and never copied into the image (.dockerignore). Without it, the AI is the mock.
@@ -34,7 +37,7 @@ services:
   bootstrap:
     <<: *app
     build: .
-    command: sh -c "python -m energy_forecast.cli.bootstrap_data --retrain || test -f models/model.joblib"
+    command: sh -c "(python -m energy_forecast.cli.bootstrap_data --retrain && python -m energy_forecast.cli.forecast) || test -f models/model.joblib"
     restart: "no"
     environment: *env
     volumes: *state

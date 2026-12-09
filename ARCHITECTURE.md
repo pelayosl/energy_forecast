@@ -238,7 +238,9 @@ se registra como ejecución (decisión del usuario en el paso 2.2): `pipeline_ru
 por lotes, y el estado de las llamadas a la IA lo vigila la comprobación `ai_provider` de `/health` (paso 2.3).
 
 **`POST /pipeline/run`** (paso 4.3, decisión D3; `PipelineRunRequest` / `PipelineRunResponse`): la ejecución
-programada que lanza GitHub Actions (`.github/workflows/daily-pipeline.yml` → `scripts/trigger_pipeline.sh`).
+programada que lanza GitHub Actions (`.github/workflows/daily-pipeline.yml` → `scripts/trigger_pipeline.sh`), a las
+05:00 UTC y, si ese día no hay una previsión correcta, otra vez a las 08:00 (`scripts/forecast_ran_today.py`, paso 6.0).
+Es la única que crea previsiones en el despliegue: el dashboard y el smoke test solo las leen.
 Cuerpo opcional `{"train": "auto" | "always" | "never", "explain": bool}` (campos desconocidos → 422). Llama a
 `PipelineService.run` y **espera a que termine** (segundos; decisión del usuario: síncrono, para que el job de Actions
 salga en rojo si falla): 200 `{ingestion: IngestionReport, trained_model_version: str | null, forecast: Forecast}`
@@ -402,7 +404,8 @@ energy_forecast/       # raíz del repositorio
                        # api_client.py (HTTP), shaping.py, ops.py y charts.py (lógica pura, con tests), state.py (caché)
   models/              # model.joblib (no versionado)
   reports/             # metrics.json, forecast_<origen>.json
-  scripts/             # run_pipeline.sh (cron), trigger_pipeline.sh (Actions), smoke_test.py (comprobación del despliegue)
+  scripts/             # run_pipeline.sh (cron), trigger_pipeline.sh (Actions), smoke_test.py (comprobación del despliegue),
+                       # forecast_ran_today.py (reintento de las 08:00 UTC)
   tests/               # domain/ services/ infrastructure/ cli/ + fakes.py, conftest.py, test_integration.py
   render.yaml          # despliegue en Render (Blueprint, paso 5.4)
   Dockerfile, docker-compose.yml, .dockerignore   # alternativa local al despliegue (paso 5.5): mismos comandos

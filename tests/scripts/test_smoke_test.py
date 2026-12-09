@@ -15,7 +15,6 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from energy_forecast.domain.errors import ExternalServiceError
 from energy_forecast.config import PROJECT_DIR
 from tests.dashboard.conftest import build_app
 from tests.fakes import FakeModelStore, FakeWeatherForecastClient
@@ -61,6 +60,11 @@ HEALTH_OK = {"status": "ok", "version": "0.1.0", "checks": {"model": {"status": 
 METRICS_OK = {"days": 7, "verified_hours": 0, "test_mae_mw": 635.0, "drift": None}
 
 
+def store_forecast(http: TestClient) -> None:
+    """What the daily pipeline leaves behind: a stored forecast for `GET /forecast/latest`."""
+    assert http.post("/forecast", json={}).status_code == 200
+
+
 def run(fetch, capsys, **kwargs) -> tuple[int, str]:
     code = smoke.run(fetch, sleep=lambda seconds: None, **kwargs)
     return code, capsys.readouterr().out
@@ -83,9 +87,10 @@ def healthy_app(hourly_observations, small_trained_model, weather_forecast_24h):
     return observations, store, FakeWeatherForecastClient(weather_forecast_24h)
 
 
-def test_a_healthy_api_passes_and_reports_other_degraded_checks_as_warnings(healthy_app, capsys):
-    # Arrange: no pipeline run recorded, so `last_pipeline_run` is degraded (not a deploy failure)
+def test_a_healthy_api_passes(healthy_app, capsys):
+    # Arrange
     http = TestClient(build_app(*healthy_app))
+    store_forecast(http)
 
     # Act
     code, out = run(app_fetch(http), capsys)
@@ -93,8 +98,19 @@ def test_a_healthy_api_passes_and_reports_other_degraded_checks_as_warnings(heal
     # Assert
     assert code == 0
     assert "PASS health" in out and "PASS forecast" in out and "PASS metrics" in out
-    assert "WARN last_pipeline_run" in out
     assert "request_id" in out  # every line can be found in the API log
+
+
+def test_other_degraded_checks_are_warnings_not_failures(capsys):
+    degraded = {**HEALTH_OK, "status": "degraded",
+                "checks": {**HEALTH_OK["checks"], "last_pipeline_run": {"status": "degraded", "detail": "never ran"}}}
+    fetch = canned({("GET", "/health"): (200, degraded), ("GET", "/forecast/latest"): (200, forecast_body()),
+                    ("GET", "/metrics"): (200, METRICS_OK)})
+
+    code, out = run(fetch, capsys)
+
+    assert code == 0
+    assert "WARN last_pipeline_run: never ran" in out
 
 
 def test_an_api_without_a_model_fails_with_the_error_body(healthy_app, capsys):
@@ -105,25 +121,37 @@ def test_an_api_without_a_model_fails_with_the_error_body(healthy_app, capsys):
     # Act
     code, out = run(app_fetch(http), capsys)
 
-    # Assert: health says why, and the forecast shows the API's error code and request id
+    # Assert: health says why
     assert code == 1
     assert "FAIL health" in out and "model" in out
-    assert "FAIL forecast" in out and "model_unavailable" in out and "request_id" in out
 
 
-def test_a_failing_weather_service_fails_the_forecast_check(healthy_app, capsys):
-    # Arrange
-    observations, store, _ = healthy_app
-    weather = FakeWeatherForecastClient(error=ExternalServiceError("Open-Meteo is down"))
-    http = TestClient(build_app(observations, store, weather))
+def test_no_stored_forecast_fails_with_the_error_body(healthy_app, capsys):
+    http = TestClient(build_app(*healthy_app))
 
-    # Act
     code, out = run(app_fetch(http), capsys)
 
-    # Assert
     assert code == 1
-    assert "PASS health" in out
-    assert "FAIL forecast" in out and "HTTP 502" in out
+    assert "FAIL forecast" in out and "HTTP 404" in out and "request_id" in out
+
+
+def test_the_smoke_test_never_calls_open_meteo_or_writes(healthy_app, capsys):
+    # Open-Meteo limits Render's shared IP per day (6.0): the smoke test only reads the stored forecast
+    observations, store, weather = healthy_app
+    http = TestClient(build_app(observations, store, weather))
+    store_forecast(http)
+    calls_before = len(weather.origins)
+    methods = []
+
+    def recording_fetch(method, path, body, timeout):
+        methods.append(method)
+        return app_fetch(http)(method, path, body, timeout)
+
+    code, _ = run(recording_fetch, capsys)
+
+    assert code == 0
+    assert len(weather.origins) == calls_before
+    assert set(methods) == {"GET"}
 
 
 # ---------------------------------------------------------------- contracts (canned responses)
@@ -141,7 +169,7 @@ def test_a_failing_weather_service_fails_the_forecast_check(healthy_app, capsys)
 )
 def test_a_forecast_that_breaks_the_contract_fails(broken, reason, capsys):
     # Arrange
-    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("POST", "/forecast"): (200, broken),
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("GET", "/forecast/latest"): (200, broken),
                     ("GET", "/metrics"): (200, METRICS_OK)})
 
     # Act
@@ -152,9 +180,30 @@ def test_a_forecast_that_breaks_the_contract_fails(broken, reason, capsys):
     assert "FAIL forecast" in out and reason in out
 
 
+def test_a_stale_stored_forecast_is_a_warning(capsys):
+    # The forecast is read, not made (6.0): an old one means the daily pipeline has been failing, not that the
+    # deploy is broken (Open-Meteo may be refusing Render's IP)
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("GET", "/forecast/latest"): (200, forecast_body()),
+                    ("GET", "/metrics"): (200, METRICS_OK)})
+
+    code, out = run(fetch, capsys, now=lambda: ORIGIN + timedelta(days=3))
+
+    assert code == 0
+    assert "WARN forecast: the stored forecast starts at" in out and "3 days" in out
+
+
+def test_a_recent_stored_forecast_has_no_warning(capsys):
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("GET", "/forecast/latest"): (200, forecast_body()),
+                    ("GET", "/metrics"): (200, METRICS_OK)})
+
+    _, out = run(fetch, capsys, now=lambda: ORIGIN + timedelta(hours=30))  # the dataset lags about a day
+
+    assert "WARN forecast" not in out
+
+
 def test_metrics_without_the_model_test_error_fail(capsys):
     # Arrange
-    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("POST", "/forecast"): (200, forecast_body()),
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("GET", "/forecast/latest"): (200, forecast_body()),
                     ("GET", "/metrics"): (200, {**METRICS_OK, "test_mae_mw": None})})
 
     # Act
@@ -171,7 +220,7 @@ def test_metrics_without_the_model_test_error_fail(capsys):
 def test_wake_retries_until_health_answers(capsys):
     # Arrange: a cold start answers 502 twice, then 200
     answers = iter([(502, {}), (502, {}), (200, HEALTH_OK)])
-    responses = {("POST", "/forecast"): (200, forecast_body()), ("GET", "/metrics"): (200, METRICS_OK)}
+    responses = {("GET", "/forecast/latest"): (200, forecast_body()), ("GET", "/metrics"): (200, METRICS_OK)}
 
     def fetch(method, path, body, timeout):
         if path == "/health":
@@ -218,7 +267,7 @@ def test_bad_usage_exits_2(argv):
 
 def test_a_boolean_test_mae_fails(capsys):
     # Arrange: `bool` is an `int` subclass, so `true` must be rejected explicitly
-    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("POST", "/forecast"): (200, forecast_body()),
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("GET", "/forecast/latest"): (200, forecast_body()),
                     ("GET", "/metrics"): (200, {**METRICS_OK, "test_mae_mw": True})})
 
     # Act
@@ -229,7 +278,7 @@ def test_a_boolean_test_mae_fails(capsys):
 
 
 def test_the_expected_version_passes_when_it_is_the_live_one(capsys):
-    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("POST", "/forecast"): (200, forecast_body()),
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("GET", "/forecast/latest"): (200, forecast_body()),
                     ("GET", "/metrics"): (200, METRICS_OK)})
 
     code, out = run(fetch, capsys, expect_version=HEALTH_OK["version"])
@@ -240,7 +289,7 @@ def test_the_expected_version_passes_when_it_is_the_live_one(capsys):
 def test_another_live_version_fails_the_health_check(capsys):
     # Arrange: right after a push the old deploy is still live; without this check its Smoke OK would look like the
     # new release's
-    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("POST", "/forecast"): (200, forecast_body()),
+    fetch = canned({("GET", "/health"): (200, HEALTH_OK), ("GET", "/forecast/latest"): (200, forecast_body()),
                     ("GET", "/metrics"): (200, METRICS_OK)})
 
     # Act

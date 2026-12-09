@@ -7,10 +7,14 @@ name: daily-pipeline
 #   variable PROD_URL        base URL of the deployed API, e.g. https://<api>.onrender.com
 #   secret   PIPELINE_TOKEN  the same value as the API's PIPELINE_TOKEN environment variable
 # Until PROD_URL is set (before the deploy, phase 5) the job is skipped instead of failing every day.
+#
+# Retry (step 6.0): Open-Meteo limits Render's shared outbound IP per day, so the 05:00 run can fail on its quota.
+# The 08:00 schedule runs the pipeline again only if there is no successful forecast that day.
 
 on:
   schedule:
     - cron: "0 5 * * *"   # 05:00 UTC daily (06:00/07:00 in Madrid); GitHub may start it some minutes late
+    - cron: "0 8 * * *"   # retry, skipped when the 05:00 run stored a forecast
   workflow_dispatch:
     inputs:
       train:
@@ -31,10 +35,18 @@ jobs:
     name: POST /pipeline/run
     if: ${{ vars.PROD_URL != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15   # above the script's budget: wake ≈ 5 min + run ≤ 5 min
+    timeout-minutes: 20   # above the scripts' budget: wake ≈ 5 min (check) + wake ≈ 5 min + run ≤ 5 min
     steps:
       - uses: actions/checkout@v4
+      - name: Skip the retry if today's forecast is stored
+        id: today
+        if: github.event.schedule == '0 8 * * *'
+        env:
+          PROD_URL: ${{ vars.PROD_URL }}
+        run: |
+          if python3 scripts/forecast_ran_today.py "$PROD_URL"; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
       - name: Trigger the pipeline on the deployed API
+        if: steps.today.outputs.done != 'true'
         # Values go through `env`, never `${{ }}` inside the script: no shell injection from a variable
         env:
           PROD_URL: ${{ vars.PROD_URL }}

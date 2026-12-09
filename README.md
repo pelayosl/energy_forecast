@@ -262,7 +262,7 @@ del dataset (~20 s, 69 568 filas, HGB con MAE de test 635 MW), los dos comandos 
 **Smoke test.** [`scripts/smoke_test.py`](scripts/smoke_test.py) dice si un despliegue es usable (solo biblioteca
 estándar: no hace falta instalar el proyecto). Espera a que `/health` responda (hasta 5 min, como `trigger_pipeline.sh`: una
 instancia gratuita de Render tarda en despertar), exige que los checks `model` y `database` estén en `ok` (los demás `degraded` salen
-como aviso), pide un `POST /forecast` y comprueba su contrato (24 horas consecutivas desde `origin` + 1 h) y lee
+como aviso), lee la última previsión guardada (`GET /forecast/latest`) y comprueba su contrato (24 horas consecutivas desde `origin` + 1 h) y lee
 `/metrics`. Cada línea lleva el `request_id` de la llamada para buscarla en el log de la API. Exit code `0` = usable,
 `1` = algún check falla, `2` = uso incorrecto. Una redirección (p. ej. `http://` → `https://`) no se
 sigue: se informa con su destino, para usar esa URL. En Actions, el workflow manual `smoke` lo lanza contra la variable
@@ -277,8 +277,9 @@ PASS metrics: 0 verified hours in 7 days, test MAE 635 MW, drift None (request_i
 Smoke OK
 ```
 
-El `POST /forecast` guarda una previsión (la que necesita un despliegue recién hecho) y, con `AI_PROVIDER=nvidia`,
-hace una llamada de pago a la IA.
+Solo lee: no llama a Open-Meteo (que limita por día la IP compartida de Render) ni a la IA de pago (paso 6.0; hasta
+el 5.6 hacía un `POST /forecast`). Sin ninguna previsión guardada falla con 404: en un despliegue con la base de datos
+vacía, lanzar antes `daily-pipeline` a mano.
 
 **Con Docker (alternativa local al despliegue).** Si Render falla, el mismo producto arranca con un solo comando
 ([`docker-compose.yml`](docker-compose.yml), una imagen [`Dockerfile`](Dockerfile) con Python 3.12 y los mismos
@@ -291,8 +292,10 @@ docker compose down                    # conserva datos y modelo (volúmenes); `
 ```
 
 - Un servicio `bootstrap` se ejecuta una vez antes de la API: ingiere el CSV publicado y reentrena, como cada build
-  de Render, para que un cambio de código no use un modelo entrenado con el código anterior. Sin red (p. ej. una demo
-  offline), si ya hay un modelo de un `up` anterior, la API arranca con los datos y el modelo de los volúmenes.
+  de Render, para que un cambio de código no use un modelo entrenado con el código anterior, y guarda una previsión
+  (el dashboard solo muestra previsiones; en Render la hace la ejecución diaria); con `AI_PROVIDER=nvidia` en `.env`,
+  eso es una llamada de pago a la IA en cada `up`. Sin red (p. ej. una demo offline),
+  si ya hay un modelo de un `up` anterior, la API arranca con los datos y el modelo de los volúmenes.
 - Datos (SQLite), modelo e informes viven en volúmenes con nombre. El compose también fija `MODEL_PATH` y
   `REPORTS_DIR` a esos volúmenes.
 - `.env` es opcional y se lee al arrancar, nunca se copia a la imagen (`.dockerignore`): con él, por ejemplo,
@@ -304,8 +307,9 @@ Ensayo (2026-12-09, desde cero): todo arriba y sano en ~2 min, incluida la image
 dashboard sin errores contra la API del compose; tras `down` + `up` sigue la última previsión.
 
 El dashboard solo habla HTTP con la API de `API_URL` (por defecto `http://localhost:8000`); ver
-[`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (previsión de 24 h, picos, comparación con
-la semana anterior, explicación IA e histórico) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del
+[`dashboard/README.md`](dashboard/README.md). Tiene dos vistas: **Forecast** (la previsión de 24 h que guarda la
+ejecución diaria, picos, comparación con la semana anterior, explicación IA, que se puede regenerar, e histórico; el
+dashboard no lanza previsiones, paso 6.0) y **Operations** (`/health`, error en vivo y deriva, ejecuciones del
 pipeline, ficha del modelo y llamadas fallidas con su `request_id`).
 
 **Prueba de que el dashboard usa el backend real.** Cada llamada del dashboard lleva su propio `X-Request-ID` y el
@@ -367,7 +371,9 @@ tienen papeles distintos: el CI comprueba el código en cada push; cron ejecuta 
 
 **Desplegado: GitHub Actions + `POST /pipeline/run`.** En Render no hay cron gratuito ni terminal, así que la corrida
 diaria la lanza [`.github/workflows/daily-pipeline.yml`](.github/workflows/daily-pipeline.yml) (05:00 UTC, y a mano
-con *Run workflow*): llama a la API desplegada con [`scripts/trigger_pipeline.sh`](scripts/trigger_pipeline.sh), que
+con *Run workflow*; a las 08:00 UTC se reintenta solo si ese día no hay una previsión correcta, comprobado con
+[`scripts/forecast_ran_today.py`](scripts/forecast_ran_today.py), porque Open-Meteo puede agotar la cuota diaria de la
+IP de Render): llama a la API desplegada con [`scripts/trigger_pipeline.sh`](scripts/trigger_pipeline.sh), que
 primero la despierta con `GET /health` y luego hace un único `POST /pipeline/run` con `Authorization: Bearer
 <PIPELINE_TOKEN>`. La API ejecuta el mismo `PipelineService` que el CLI y **espera a que termine**, así que el job sale
 en rojo si la corrida falla (con el `request_id` para buscarla en los logs) y la corrida queda en
@@ -422,12 +428,12 @@ Render, plan gratuito, región Frankfurt. Todo está declarado en el Blueprint [
 | API | https://energy-forecast-api-6n6k.onrender.com (`/docs`, `/health`) |
 | Dashboard | https://energy-forecast-dashboard-6n6k.onrender.com |
 | Versión | `0.9.0rc1` (tag `v0.9.0-rc1`); la devuelve `/health` en `version` |
-| Rama desplegada | la del Blueprint (`phase5/deploy` hasta fusionar la fase 5; después `main`): cada commit en ella se despliega solo |
+| Rama desplegada | `main` (la del Blueprint): cada merge en ella se despliega solo; las ramas de fase no |
 | Build (API) | `pip install -r requirements.txt && python -m energy_forecast.cli.bootstrap_data`: ingiere el CSV publicado en Neon (sin duplicar) y entrena el modelo |
 | Arranque | los comandos de [API y dashboard](#api-y-dashboard) con `--host 0.0.0.0 --port $PORT` |
 | Base de datos | Postgres en Neon (`DATABASE_URL`); el modelo vive en el disco efímero y se reentrena en cada build |
 | Smoke | `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com`, o el workflow manual `smoke` |
-| Ejecución diaria | workflow `daily-pipeline` (05:00 UTC) → `POST /pipeline/run` con `PIPELINE_TOKEN` |
+| Ejecución diaria | workflow `daily-pipeline` (05:00 UTC, reintento a las 08:00 si falló) → `POST /pipeline/run` con `PIPELINE_TOKEN` |
 
 **Variables.** Las que no son secretas tienen su valor en `render.yaml` (`DATASET_PATH`, `AI_PROVIDER=nvidia`,
 `LOG_LEVEL`). Las secretas nunca están en el repositorio:
@@ -514,7 +520,8 @@ versionada, sin red. Las llamadas reales a Open-Meteo y NVIDIA solo se prueban e
   en el momento como 502 con el motivo de Open-Meteo (antes se quedaba esperando el `Retry-After`); basta con
   reintentar más tarde. Si coincide con la ejecución diaria, el job de Actions sale en rojo y se puede relanzar a mano.
   A veces se agota la **cuota diaria** de esa IP (visto el 2026-12-09): entonces `POST /forecast` falla hasta el día
-  siguiente, pero la última previsión guardada (`/forecast/latest`, la que muestra el dashboard) sigue disponible.
+  siguiente. Por eso (paso 6.0) el dashboard y el smoke test solo leen la previsión guardada, y la ejecución diaria se
+  reintenta a las 08:00 UTC si la de las 05:00 falló; si también falla, se muestra la del día anterior.
 - **Datos persistentes en Neon** (Postgres gratuito): previsiones, ejecuciones y datos nuevos sobreviven a reinicios y
   a que el servicio se duerma. El modelo vive en el disco efímero y se reentrena en cada despliegue (versión nueva).
 

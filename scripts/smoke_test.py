@@ -8,9 +8,9 @@ Checks, in order (each line printed with the call's request_id, to find it in th
             budget as scripts/trigger_pipeline.sh)
   health    the `model` and `database` checks are ok; any other degraded check (no recent pipeline run, drift,
             AI provider) is only a warning: the deploy works, its data or its dependencies need attention
-  forecast  POST /forecast: 200 and the `Forecast` contract (24 consecutive hours from origin + 1 h, MW >= 0,
-            a model version). It calls Open-Meteo and the AI provider (one paid call if AI_PROVIDER=nvidia) and
-            stores the forecast, which a fresh deploy needs anyway
+  forecast  GET /forecast/latest: 200 and the `Forecast` contract (24 consecutive hours from origin + 1 h,
+            MW >= 0, a model version) of the stored forecast (the daily pipeline makes it). Read-only: it never calls
+            Open-Meteo, which limits Render's shared IP per day, nor the paid AI provider (step 6.0)
   metrics   GET /metrics: 200, the `LiveMetrics` keys and the model's test MAE
 
 Exit code: 0 every check passed · 1 a check failed · 2 bad usage. Standard library only, so it runs on a bare CI
@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
@@ -34,8 +34,8 @@ REQUIRED_CHECKS = ("model", "database")  # a deploy without these is broken; the
 WAKE_TIMEOUT_S = 300  # as scripts/trigger_pipeline.sh: a slow cold start must not fail a working deploy
 WAKE_ATTEMPT_TIMEOUT_S = 30
 WAKE_RETRY_DELAY_S = 5
-FORECAST_TIMEOUT_S = 120  # Open-Meteo + the AI provider
 TIMEOUT_S = 30
+STALE_AFTER = timedelta(days=2)  # the dataset lags ~1 day: an older forecast means the daily pipeline is failing
 USER_AGENT = "energy-forecast-smoke/1"
 
 
@@ -149,7 +149,7 @@ def check_health(response: Response, expect_version: str | None = None) -> tuple
     return f"status {body['status']}, version {body['version']} (request_id {request_id(response)})", warnings
 
 
-def check_forecast(response: Response) -> str:
+def check_forecast(response: Response, now: datetime) -> tuple[str, list[str]]:
     body = expect_200(response)
     predictions = body["predictions"]
     if len(predictions) != HORIZON_HOURS:
@@ -163,8 +163,13 @@ def check_forecast(response: Response) -> str:
         value = prediction["predicted_mw"]
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
             raise CheckFailed(f"predicted_mw must be a number >= 0, got {value!r} (index {hour - 1})")
+    warnings = []
+    age = now - origin
+    if age > STALE_AFTER:  # a warning, not a failure: Open-Meteo may be refusing Render's IP, the deploy can be fine
+        warnings.append(f"forecast: the stored forecast starts at {body['origin']}, {age.days} days ago "
+                        "(is the daily pipeline failing?)")
     return (f"{HORIZON_HOURS} h from {body['origin']}, model {body['model_version']}, "
-            f"provider {body.get('provider')} (request_id {request_id(response)})")
+            f"provider {body.get('provider')} (request_id {request_id(response)})"), warnings
 
 
 def check_metrics(response: Response) -> str:
@@ -180,7 +185,8 @@ def check_metrics(response: Response) -> str:
 
 
 def run(fetch: Fetch, wake_timeout: float = WAKE_TIMEOUT_S, sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic, expect_version: str | None = None) -> int:
+        clock: Callable[[], float] = time.monotonic, expect_version: str | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> int:
     """Runs every check and prints one line each; 0 if all passed, 1 otherwise.
 
     `expect_version`: the health check also fails unless `/health` reports this version (after a release).
@@ -216,7 +222,13 @@ def run(fetch: Fetch, wake_timeout: float = WAKE_TIMEOUT_S, sleep: Callable[[flo
         return summary
 
     report("health", health_check)
-    report("forecast", lambda: check_forecast(fetch("POST", "/forecast", {}, FORECAST_TIMEOUT_S)))
+    def forecast_check() -> str:
+        summary, warnings = check_forecast(fetch("GET", "/forecast/latest", None, TIMEOUT_S), now())
+        for warning in warnings:
+            print(f"WARN {warning}")
+        return summary
+
+    report("forecast", forecast_check)
     report("metrics", lambda: check_metrics(fetch("GET", "/metrics", None, TIMEOUT_S)))
     print("Smoke OK" if failures == 0 else f"Smoke FAILED: {failures} check(s)")
     return 0 if failures == 0 else 1

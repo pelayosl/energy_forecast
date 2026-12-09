@@ -41,22 +41,12 @@ def _hour_metric(name: str, hour: HourValue) -> None:
 
 
 # --- Actions -------------------------------------------------------------------------------------------------------
+# No "Run forecast": the daily pipeline makes the forecast, and Open-Meteo limits Render's shared IP per day (step
+# 6.0). Regenerating the explanation only calls the AI provider, from the stored figures.
 
-with st.container(horizontal=True, vertical_alignment="center"):
-    run_clicked = st.button("Run forecast", icon=":material/play_arrow:", type="primary", key="run_forecast",
-                            help="POST /forecast: predicts the 24 hours after the last known demand and stores it")
-    explain_clicked = st.button("Regenerate explanation", icon=":material/refresh:", key="regenerate_explanation",
-                                help="POST /explain: asks the AI provider again; a provider failure is shown, "
-                                     "not replaced by a mock text")
-
-if run_clicked:
-    try:
-        with st.spinner("Running the forecast (weather forecast + model + AI explanation)…"):
-            created = state.get_client().forecast()
-        state.refresh()
-        st.toast(f"Forecast from {hour_label(created.origin)} stored", icon=":material/check_circle:")
-    except ApiClientError as error:
-        state.show_error("Run forecast", error)
+explain_clicked = st.button("Regenerate explanation", icon=":material/refresh:", key="regenerate_explanation",
+                            help="POST /explain: asks the AI provider again; a provider failure is shown, "
+                                 "not replaced by a mock text")
 
 if explain_clicked:
     try:
@@ -84,11 +74,12 @@ if forecast is not None:
         state.show_error("Load the demand of the last week", error)
 
 if loaded and forecast is None:
-    st.info("Nothing has been forecast yet. Run a forecast with the button above, or wait for the daily pipeline.",
+    st.info("Nothing has been forecast yet. On the deploy, the daily pipeline stores one every morning (GitHub "
+            "Actions `daily-pipeline`, also by hand); locally, run `python -m energy_forecast.cli.forecast`.",
             title="No forecast yet", icon=":material/info:")
 elif forecast is not None:
     st.subheader(f"Next 24 hours from {hour_label(forecast.origin)}", anchor=False)
-    st.caption(f"Model `{forecast.model_version}` · the origin was the last hour with known demand when it ran; "
+    st.caption(f"Model `{forecast.model_version}` · the latest stored forecast, from the last hour with known demand; "
                "real demand known since then is drawn over the forecast")
 
     if context is not None:

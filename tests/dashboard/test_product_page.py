@@ -41,20 +41,21 @@ def _text(app: AppTest) -> str:
     return "\n".join(str(element.value) for element in [*app.markdown, *app.caption, *app.error, *app.info])
 
 
-def test_without_a_forecast_it_invites_to_run_one(open_app, client):
+def test_without_a_forecast_it_says_the_daily_pipeline_makes_it(open_app, client):
     app = open_app(client)
 
     assert app.info[0].proto.title == "No forecast yet"
+    assert "daily pipeline" in app.info[0].value
     assert not app.error
     # The history explorer still works, and ends on the newest day with data (not today, not a forecast's day)
     last_day = FORECAST_ORIGIN.tz_convert(LOCAL_TIMEZONE).date()
     assert app.date_input(key="history_days").value[1] == last_day
 
 
-def test_run_forecast_shows_cards_charts_and_explanation(open_app, client):
-    app = open_app(client)
+def test_the_stored_forecast_shows_cards_charts_and_explanation(open_app, client):
+    client.forecast()  # as the daily pipeline stores it
 
-    app.button(key="run_forecast").click().run()
+    app = open_app(client)
 
     assert not app.exception
     assert not app.error
@@ -65,10 +66,19 @@ def test_run_forecast_shows_cards_charts_and_explanation(open_app, client):
     assert app.subheader[0].value.startswith("Next 24 hours from")
 
 
+def test_the_dashboard_never_runs_a_forecast(open_app, client):
+    # Open-Meteo limits Render's shared IP per day (6.0): only the daily pipeline calls POST /forecast
+    client.forecast()
+
+    app = open_app(client)
+
+    assert [button.key for button in app.button] == ["regenerate_explanation"]
+
+
 def test_a_failed_explanation_shows_the_request_id_and_is_recorded(open_app, observations, store, weather):
     client = ApiClient(TestClient(build_app(observations, store, weather, ai_client=FailingAIClient())))
+    client.forecast()  # the forecast falls back to the mock text
     app = open_app(client)
-    app.button(key="run_forecast").click().run()  # the forecast falls back to the mock text
 
     app.button(key="regenerate_explanation").click().run()
 
