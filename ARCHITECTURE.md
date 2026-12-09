@@ -131,6 +131,7 @@ CLI forecast  (P. III: también POST /forecast)
         ├─► ObservationRepository.last_hours(336)   MIN_HISTORY_HOURS
         ├─► check_history(history, origin)          antes de la red: sin histórico, 422 (no un fallo de Open-Meteo)
         ├─► WeatherForecastClient.next_hours(origin) origen fuera de su ventana → 422 sin petición
+        │     (con `weather` enviado en /pipeline/run, paso 6.0c: weather_for_origin, sin llamar a Open-Meteo)
         │     └─ si falla (cuota, caída, timeout): weather_from_last_week(history)   tiempo observado 168 h antes
         │        (paso 6.0b, weather_source="fallback"); si ese también falta, el error de Open-Meteo (502/504)
         ├─► build_inference_frame(history, weather)
@@ -174,7 +175,7 @@ Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.
 | `explanation` | str \| null | `null` con `--no-explain` |
 | `provider` | `mock` \| `nvidia` \| `mock-fallback` \| null | |
 | `ai_model` | str \| null | `null` con el mock |
-| `weather_source` | `open-meteo` \| `fallback` \| null | De dónde salió el tiempo (paso 6.0b). `fallback`: Open-Meteo falló y se usó el tiempo observado una semana antes. `null` solo en previsiones guardadas antes de 6.0b |
+| `weather_source` | `open-meteo` \| `fallback` \| `provided` \| null | De dónde salió el tiempo. `fallback` (paso 6.0b): Open-Meteo falló y se usó el tiempo observado una semana antes. `provided` (paso 6.0c): previsión de Open-Meteo enviada por el operador en `POST /pipeline/run`. `null` solo en previsiones guardadas antes de 6.0b |
 
 **Petición de `/forecast`** (`ForecastRequest` en [`api/schemas.py`](energy_forecast/api/schemas.py)):
 `{"origin": datetime | null, "explain": bool}`, ambos opcionales (sin cuerpo = valores por defecto). Mismas
@@ -244,7 +245,12 @@ por lotes, y el estado de las llamadas a la IA lo vigila la comprobación `ai_pr
 programada que lanza GitHub Actions (`.github/workflows/daily-pipeline.yml` → `scripts/trigger_pipeline.sh`), a las
 05:00 UTC y, si ese día no hay una previsión correcta, otra vez a las 08:00 (`scripts/forecast_ran_today.py`, paso 6.0).
 Es la única que crea previsiones en el despliegue: el dashboard y el smoke test solo las leen.
-Cuerpo opcional `{"train": "auto" | "always" | "never", "explain": bool}` (campos desconocidos → 422). Llama a
+Cuerpo opcional `{"train": "auto" | "always" | "never", "explain": bool, "weather": [WeatherHour] | null}`
+(campos desconocidos → 422). **`weather`** (paso 6.0c): entre 24 y 168 filas `{time_utc, temperature_2m,
+relative_humidity_2m, wind_speed_10m, shortwave_radiation, precipitation}` (horas en punto; sin zona = UTC; sin NaN).
+Sustituye la llamada a Open-Meteo y la previsión queda con `weather_source="provided"`. Puede traer más horas de las
+necesarias, porque la ejecución ingiere antes de predecir y el origen puede avanzar: se toman las 24 siguientes al
+origen y, si falta alguna, 422 `validation_error` (con la ingesta ya hecha y la previsión registrada como `error`). Llama a
 `PipelineService.run` y **espera a que termine** (segundos; decisión del usuario: síncrono, para que el job de Actions
 salga en rojo si falla): 200 `{ingestion: IngestionReport, trained_model_version: str | null, forecast: Forecast}`
 (`null` = no entrenó). Un paso que falla responde **su error de siempre** (tabla de abajo) y queda en `pipeline_runs`,
@@ -323,6 +329,12 @@ subclase de *timeout*), `ForecastService` usa el tiempo **observado** en las mis
 lo dice, el panel muestra un aviso naranja y el reintento de las 08:00 la trata como pendiente. Solo si a esas 24 horas
 les falta algún dato se devuelve el error de Open-Meteo (502/504). `OriginOutOfRangeError` no se cubre: es un 422.
 
+**Tiempo enviado por el operador** (paso 6.0c). Para sustituir una previsión de respaldo,
+`python -m energy_forecast.cli.forecast_from_here <URL>` pide la previsión a Open-Meteo **desde la IP de quien lo
+ejecuta** (con el mismo `OpenMeteoForecastClient`), desde la última hora con demanda que da `GET /history` (como mucho
+5 días atrás) hasta 48 h después de ahora, y la envía en `POST /pipeline/run` con `PIPELINE_TOKEN` (leído del entorno de la *shell*, nunca de `.env`). La previsión
+nueva es la más reciente, así que es la que se muestra; la de respaldo sigue guardada (nada se sobrescribe).
+
 Las validaciones siempre son 422, nunca 400. En los 5xx el cliente recibe un texto fijo y la causa real (URL, detalle
 del proveedor, traza) se escribe en el log con el `request_id`. Un `ValueError` del servicio no se traduce: es un 500,
 porque también lo lanzan errores internos; la API valida antes su entrada para que llegue como 422.
@@ -378,7 +390,7 @@ repositorios corren contra SQLite y contra un Postgres real (`TEST_DATABASE_URL`
 | `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history`, `/forecast/latest` |
 | `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción); `/explain` sustituye la explicación | `/forecast/latest` |
 | `forecast_summaries` | `run_id` (PK), `summary` (JSON de `ForecastSummary`, horas locales con su desfase) | Previsión (siempre, también con `explain=false`) | `/explain` |
-| `forecast_weather_sources` | `run_id` (PK), `weather_source` (`open-meteo` \| `fallback`) | Previsión (paso 6.0b) | `/forecast/latest` |
+| `forecast_weather_sources` | `run_id` (PK), `weather_source` (`open-meteo` \| `fallback` \| `provided`) | Previsión (pasos 6.0b y 6.0c) | `/forecast/latest` |
 | `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Ingesta, entrenamiento y previsión (CLIs y `POST /forecast`); `/explain` no | `/pipeline/status` |
 | `rejected_observations` | `id` (PK), `run_id` (índice; el de la ingesta), `row_index` (posición de la fila en el origen, desde 0 y sin la cabecera), `rejection_reason`, `raw` (la fila original en JSON, con los valores tal como los leyó pandas) | Ingesta (solo añade) | `/pipeline/status` (recuento por ejecución) |
 

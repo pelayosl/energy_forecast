@@ -366,3 +366,16 @@
   incompleta de Open-Meteo sin respaldo (el cliente ya la convierte en `ExternalServiceError`).
 - Verificación: 920 passed (y la suite completa con integración); los tests antiguos de 502 / código 1 siguen, sin
   tiempo de respaldo.
+
+### 6.0c — Previsión con el tiempo pedido desde otra IP
+- Hecho: `POST /pipeline/run` acepta `weather` (24–168 horas, con token) y la previsión lo usa sin llamar a Open-Meteo
+  (`weather_source: "provided"`); el CLI `forecast_from_here` lo pide desde la IP de quien lo ejecuta y lo envía.
+- Decisiones del usuario: propuso pedir el tiempo desde su IP para sustituir la previsión de respaldo; aprobó el campo
+  `weather` en la petición (como parte de 6.0b + 6.0c).
+- Review (5): corregidos todos: ventana de tiempo que cubre el origen aunque la ingesta lo adelante, mensaje (no traza)
+  si Open-Meteo no sirve esas horas, horas repetidas rechazadas antes de ingerir, cliente creado en `bootstrap.py` y
+  `provided` explicado en el *prompt*.
+- Error del agente: lanzó sin `-m "not integration"` un test que llama a NVIDIA de verdad (falló una vez por respuesta
+  cortada, pasó al repetirlo).
+- Verificación: 958 passed (suite completa); ejecución real contra una API local desechable: tiempo de Open-Meteo
+  desde esta IP, previsión guardada con `provided` y el token fuera de los logs.

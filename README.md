@@ -230,6 +230,7 @@ python -m energy_forecast.cli.train      # BD → 3 modelos → models/model.job
 | `train` | `--tune` (búsqueda de hiperparámetros, más lenta) | `0` ok · `2` sin datos suficientes para train/validación/test · `1` error inesperado |
 | `forecast` | `--origin 2026-10-11T19:00:00+00:00` (por defecto, la última hora con demanda), `--no-explain` | `0` ok (también con Open-Meteo caído: usa el tiempo de una semana antes, paso 6.0b) · `2` sin modelo, sin historia suficiente u origen inválido · `1` Open-Meteo caído sin tiempo de respaldo, o error inesperado |
 | `pipeline` | `--train auto\|always\|never`, `--no-explain` (ver "Automatización") | `0` ok · el código del primer paso que falle |
+| `forecast_from_here` | `URL` de la API desplegada; `PIPELINE_TOKEN` en el entorno (paso 6.0c, ver "Limitaciones conocidas") | `0` ok · `2` sin `PIPELINE_TOKEN` · `1` la API, u Open-Meteo desde aquí, falló |
 
 Todos aceptan `--log-file RUTA` (copia del log en un fichero) y `-v` (nivel `DEBUG`). Cada ejecución queda registrada
 en la tabla `pipeline_runs` (tipo, estado, filas y error). Las filas que la ingesta rechaza quedan en cuarentena en
@@ -522,7 +523,15 @@ versionada, sin red. Las llamadas reales a Open-Meteo y NVIDIA solo se prueban e
   test solo leen la previsión guardada, y (paso 6.0b) si Open-Meteo falla la previsión se hace con el **tiempo
   observado una semana antes**: menos fiable, marcada con `weather_source: "fallback"`, un aviso naranja en el
   dashboard y una frase en la explicación. La ejecución diaria se reintenta a las 08:00 UTC si la de las 05:00 falló o
-  usó ese tiempo de respaldo; la previsión más nueva sustituye a la anterior.
+  usó ese tiempo de respaldo; la previsión más nueva sustituye a la anterior. Si el reintento también usa el respaldo,
+  se puede pedir el tiempo **desde otra IP** (paso 6.0c) y rehacer la previsión en el despliegue:
+
+  ```bash
+  export PIPELINE_TOKEN=...   # el mismo valor que el secreto de GitHub; solo en esta shell (PowerShell: $env:PIPELINE_TOKEN = "...")
+  python -m energy_forecast.cli.forecast_from_here https://energy-forecast-api-6n6k.onrender.com
+  ```
+
+  La previsión nueva sale con `weather_source: "provided"` y sustituye a la de respaldo en el dashboard.
 - **Datos persistentes en Neon** (Postgres gratuito): previsiones, ejecuciones y datos nuevos sobreviven a reinicios y
   a que el servicio se duerma. El modelo vive en el disco efímero y se reentrena en cada despliegue (versión nueva).
 
