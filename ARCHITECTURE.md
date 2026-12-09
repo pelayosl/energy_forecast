@@ -48,7 +48,7 @@ flowchart TB
 
     OMF["Open-Meteo forecast<br/>tiempo previsto de las 24 h<br/>(si falla: el observado hace 7 días)"]
     LLM["NVIDIA API Catalog (LLM)<br/>redacta la explicación del resumen<br/>(si falla: texto mock)"]
-    USR["Usuario de negocio<br/>operador de red, comercializadora:<br/>programa centrales y puja en el mercado diario"]
+    USR["Usuario de negocio<br/>operador de red, comercializadora:<br/>ajusta reserva, rampas<br/>y compras intradiarias del día"]
 
     ORQ{{"Orquestador<br/>GitHub Actions daily-pipeline 05:00 UTC<br/>+ reintento 08:00; despierta la API<br/>y lanza la ejecución con un token"}}
     MON{{"Monitorización<br/>pipeline_runs y /pipeline/status, /health,<br/>MAE real y drift en /metrics,<br/>smoke test, logs con request_id"}}
@@ -98,8 +98,8 @@ flowchart TB
 
 ### 1.2 Qué hace cada componente
 
-Ningún componente es *streaming*: los datos llegan una vez al día y la decisión de negocio (programar centrales, pujar
-en el mercado diario) se toma una vez al día. **Batch** = lo lanza el orquestador o el despliegue; **petición** = se
+Ningún componente es *streaming*: los datos llegan una vez al día y la previsión sirve para planificar el día en curso
+(reserva, rampas, ajustes en los intradiarios), no para reaccionar al minuto. **Batch** = lo lanza el orquestador o el despliegue; **petición** = se
 ejecuta al llegar una petición HTTP.
 
 | Componente | Qué hace para el problema | Modo | Almacena | Transforma | Lógica de negocio | Controla | Consume resultados |
@@ -119,7 +119,7 @@ ejecuta al llegar una petición HTTP.
 | Gold: previsiones (`predictions`, `forecasts`, …) | Historial de todas las previsiones, para servirlas y medir su error real | — | ✓ | | | | |
 | API FastAPI | Sirve previsión, histórico, métricas y estado; recibe la ejecución programada | Petición | | | | | ✓ |
 | Dashboard Streamlit | Muestra la previsión, su explicación, el error real y el estado del sistema | Petición | | | | | ✓ |
-| Usuario de negocio | Decide programación de centrales y pujas con la previsión | — | | | ✓ (decide) | | ✓ |
+| Usuario de negocio | Ajusta reserva, rampas y compras intradiarias del día con la previsión | — | | | ✓ (decide) | | ✓ |
 | Orquestador (GitHub Actions) | Despierta la API y lanza la ejecución diaria con un token; la repite a las 08:00 si hace falta | Batch | | | | ✓ | |
 | `PipelineService` (en la API) | Ordena los pasos, entrena solo si falta el modelo, una ejecución a la vez, para en el primer fallo | Batch | | | | ✓ | |
 | Despliegue (Render build) | Ingiere y entrena al desplegar (`bootstrap_data`), para que la API arranque con modelo | Batch | | | | ✓ | |
@@ -146,11 +146,12 @@ las anteriores (la más nueva es la que se sirve), así que repetir una ejecuci�
 `/pipeline/status` y `/health` (modelo, BD, última ejecución, proveedor IA, deriva), `/metrics` (MAE real frente al de
 test y deriva si lo supera 1,5 veces), el workflow `smoke` y logs con `request_id`.
 
-**Flujo de negocio.** Cada mañana, antes del cierre del mercado diario (12:00 CET), el usuario abre el dashboard y ve
-la demanda prevista hora a hora para las 24 h siguientes, el pico y el valle, cuánto cambia frente a la misma franja
-de la semana anterior y un texto que lo explica (festivo, temperatura, fin de semana). Con eso un operador decide qué
-centrales programar y cuánta reserva tener para las rampas de mañana y tarde, y una comercializadora decide cuánta
-energía comprar en cada hora; un error menor se traduce en menos desvíos que pagar en los mercados de ajuste. El
+**Flujo de negocio.** Cada mañana el usuario abre el dashboard y ve la demanda prevista hora a hora para las 24 h
+siguientes a la última hora publicada (en la práctica, el día en curso), el pico y el valle, cuánto cambia frente a la
+misma franja de la semana anterior y un texto que lo explica (festivo, temperatura, fin de semana). Con eso un
+operador ajusta la reserva y se prepara para las rampas de mañana y tarde, y una comercializadora corrige en los
+intradiarios lo que compró el día anterior; un error menor se traduce en menos desvíos que pagar en los mercados de
+ajuste. Pujar en el mercado diario de mañana necesitaría un horizonte de unas 48 h (mejora posible del README). El
 error real (MAE de las horas ya conocidas) y el aviso de deriva le dicen cuánto fiarse de la previsión de hoy.
 
 ### 1.4 ETL frente a ELT

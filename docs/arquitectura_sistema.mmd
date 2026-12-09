@@ -24,7 +24,7 @@ flowchart TB
 
     OMF["Open-Meteo forecast<br/>tiempo previsto de las 24 h<br/>(si falla: el observado hace 7 días)"]
     LLM["NVIDIA API Catalog (LLM)<br/>redacta la explicación del resumen<br/>(si falla: texto mock)"]
-    USR["Usuario de negocio<br/>operador de red, comercializadora:<br/>programa centrales y puja en el mercado diario"]
+    USR["Usuario de negocio<br/>operador de red, comercializadora:<br/>ajusta reserva, rampas<br/>y compras intradiarias del día"]
 
     ORQ{{"Orquestador<br/>GitHub Actions daily-pipeline 05:00 UTC<br/>+ reintento 08:00; despierta la API<br/>y lanza la ejecución con un token"}}
     MON{{"Monitorización<br/>pipeline_runs y /pipeline/status, /health,<br/>MAE real y drift en /metrics,<br/>smoke test, logs con request_id"}}
