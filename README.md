@@ -228,7 +228,7 @@ python -m energy_forecast.cli.train      # BD → 3 modelos → models/model.job
 | `bootstrap_data` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`), `--retrain` (entrena aunque ya haya modelo). No predice: el build no depende de Open-Meteo | `0` ok · `2` configuración inválida · si no, el código del primer paso que falle |
 | `ingest` | `--input RUTA_O_URL` (sustituye `DATASET_PATH`) | `0` ok · `2` fichero inexistente o schema inválido · `1` error inesperado |
 | `train` | `--tune` (búsqueda de hiperparámetros, más lenta) | `0` ok · `2` sin datos suficientes para train/validación/test · `1` error inesperado |
-| `forecast` | `--origin 2026-10-11T19:00:00+00:00` (por defecto, la última hora con demanda), `--no-explain` | `0` ok · `2` sin modelo, sin historia suficiente u origen inválido · `1` Open-Meteo caído o error inesperado |
+| `forecast` | `--origin 2026-10-11T19:00:00+00:00` (por defecto, la última hora con demanda), `--no-explain` | `0` ok (también con Open-Meteo caído: usa el tiempo de una semana antes, paso 6.0b) · `2` sin modelo, sin historia suficiente u origen inválido · `1` Open-Meteo caído sin tiempo de respaldo, o error inesperado |
 | `pipeline` | `--train auto\|always\|never`, `--no-explain` (ver "Automatización") | `0` ok · el código del primer paso que falle |
 
 Todos aceptan `--log-file RUTA` (copia del log en un fichero) y `-v` (nivel `DEBUG`). Cada ejecución queda registrada
@@ -371,7 +371,8 @@ tienen papeles distintos: el CI comprueba el código en cada push; cron ejecuta 
 
 **Desplegado: GitHub Actions + `POST /pipeline/run`.** En Render no hay cron gratuito ni terminal, así que la corrida
 diaria la lanza [`.github/workflows/daily-pipeline.yml`](.github/workflows/daily-pipeline.yml) (05:00 UTC, y a mano
-con *Run workflow*; a las 08:00 UTC se reintenta solo si ese día no hay una previsión correcta, comprobado con
+con *Run workflow*; a las 08:00 UTC se reintenta solo si ese día no hay una previsión correcta hecha con el tiempo
+de Open-Meteo, comprobado con
 [`scripts/forecast_ran_today.py`](scripts/forecast_ran_today.py), porque Open-Meteo puede agotar la cuota diaria de la
 IP de Render): llama a la API desplegada con [`scripts/trigger_pipeline.sh`](scripts/trigger_pipeline.sh), que
 primero la despierta con `GET /health` y luego hace un único `POST /pipeline/run` con `Authorization: Bearer
@@ -516,12 +517,12 @@ versionada, sin red. Las llamadas reales a Open-Meteo y NVIDIA solo se prueban e
 
 - **Render duerme el servicio** tras 15 min sin tráfico: la primera petición tarda ~1 min (el smoke test y el workflow
   diario esperan hasta 5 min). Antes de una demo, abrir el dashboard un par de minutos antes.
-- **Open-Meteo limita por IP** y las IP de salida de Render son compartidas: a ratos responde 429. La API lo devuelve
-  en el momento como 502 con el motivo de Open-Meteo (antes se quedaba esperando el `Retry-After`); basta con
-  reintentar más tarde. Si coincide con la ejecución diaria, el job de Actions sale en rojo y se puede relanzar a mano.
-  A veces se agota la **cuota diaria** de esa IP (visto el 2026-12-09): entonces `POST /forecast` falla hasta el día
-  siguiente. Por eso (paso 6.0) el dashboard y el smoke test solo leen la previsión guardada, y la ejecución diaria se
-  reintenta a las 08:00 UTC si la de las 05:00 falló; si también falla, se muestra la del día anterior.
+- **Open-Meteo limita por IP** y las IP de salida de Render son compartidas: a ratos responde 429 (el cliente ya no
+  espera el `Retry-After`). A veces se agota la **cuota diaria** de esa IP (visto el 2026-12-09). Por eso (paso 6.0) el dashboard y el smoke
+  test solo leen la previsión guardada, y (paso 6.0b) si Open-Meteo falla la previsión se hace con el **tiempo
+  observado una semana antes**: menos fiable, marcada con `weather_source: "fallback"`, un aviso naranja en el
+  dashboard y una frase en la explicación. La ejecución diaria se reintenta a las 08:00 UTC si la de las 05:00 falló o
+  usó ese tiempo de respaldo; la previsión más nueva sustituye a la anterior.
 - **Datos persistentes en Neon** (Postgres gratuito): previsiones, ejecuciones y datos nuevos sobreviven a reinicios y
   a que el servicio se duerma. El modelo vive en el disco efímero y se reentrena en cada despliegue (versión nueva).
 

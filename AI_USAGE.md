@@ -354,3 +354,15 @@
   pago del bootstrap de Docker documentada.
 - Verificación: 895 passed; `Smoke OK` contra Render con la cuota de Open-Meteo agotada (antes fallaba); compose desde
   cero con previsión guardada y solo el botón de explicación.
+
+### 6.0b — Tiempo de respaldo si Open-Meteo falla
+- Hecho: si Open-Meteo falla (cuota, caída, *timeout*), la previsión usa el tiempo observado una semana antes y lo marca
+  con `weather_source: "fallback"` (tabla nueva `forecast_weather_sources`); lo dicen la explicación y un aviso naranja
+  del dashboard, y el reintento de las 08:00 lo repite.
+- Decisiones del usuario: propuso el respaldo y poder repetir la previsión desde su IP; eligió hacerlo en dos pasos
+  (6.0b + 6.0c), con el campo nuevo `weather_source` en la respuesta.
+- Review (5): corregidos el reintento frente a una API sin `weather_source` (despliegue a medias) y textos del README y
+  del workflow; rechazados mirar la previsión del día en vez de la última (la última es la que se ve) y una respuesta
+  incompleta de Open-Meteo sin respaldo (el cliente ya la convierte en `ExternalServiceError`).
+- Verificación: 920 passed (y la suite completa con integración); los tests antiguos de 502 / código 1 siguen, sin
+  tiempo de respaldo.

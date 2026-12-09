@@ -130,7 +130,9 @@ CLI forecast  (P. III: también POST /forecast)
         ├─► ModelStore.load()                       primero: sin modelo falla antes de llamar a la red
         ├─► ObservationRepository.last_hours(336)   MIN_HISTORY_HOURS
         ├─► check_history(history, origin)          antes de la red: sin histórico, 422 (no un fallo de Open-Meteo)
-        ├─► WeatherForecastClient.next_hours(origin) origen fuera de su ventana → 422 sin petición; timeout → 504
+        ├─► WeatherForecastClient.next_hours(origin) origen fuera de su ventana → 422 sin petición
+        │     └─ si falla (cuota, caída, timeout): weather_from_last_week(history)   tiempo observado 168 h antes
+        │        (paso 6.0b, weather_source="fallback"); si ese también falta, el error de Open-Meteo (502/504)
         ├─► build_inference_frame(history, weather)
         ├─► predict_forecast(model, features)       → Forecast
         ├─► summarize_forecast(...)                 → ForecastSummary
@@ -172,6 +174,7 @@ Modelo Pydantic inmutable en [`domain/models.py`](energy_forecast/domain/models.
 | `explanation` | str \| null | `null` con `--no-explain` |
 | `provider` | `mock` \| `nvidia` \| `mock-fallback` \| null | |
 | `ai_model` | str \| null | `null` con el mock |
+| `weather_source` | `open-meteo` \| `fallback` \| null | De dónde salió el tiempo (paso 6.0b). `fallback`: Open-Meteo falló y se usó el tiempo observado una semana antes. `null` solo en previsiones guardadas antes de 6.0b |
 
 **Petición de `/forecast`** (`ForecastRequest` en [`api/schemas.py`](energy_forecast/api/schemas.py)):
 `{"origin": datetime | null, "explain": bool}`, ambos opcionales (sin cuerpo = valores por defecto). Mismas
@@ -313,6 +316,13 @@ Con los reintentos de urllib3 montados, un *read timeout* llega como `requests.C
 NVIDIA reconoce el `InferenceTimeoutError` de `huggingface_hub` (subclase de `TimeoutError`). El *timeout* de
 Open-Meteo (10 s) es por intento: con 3 reintentos y *backoff*, una petición puede tardar ~45 s antes del 504.
 
+**Tiempo de respaldo** (paso 6.0b). El plan gratuito de Open-Meteo limita peticiones por IP y día, y la IP de salida
+de Render es compartida: otros pueden agotar la cuota (429). Si `next_hours` lanza `ExternalServiceError` (o su
+subclase de *timeout*), `ForecastService` usa el tiempo **observado** en las mismas horas una semana antes
+(`domain/weather_fallback.py`), registra un aviso y marca la previsión con `weather_source="fallback"`. La explicación
+lo dice, el panel muestra un aviso naranja y el reintento de las 08:00 la trata como pendiente. Solo si a esas 24 horas
+les falta algún dato se devuelve el error de Open-Meteo (502/504). `OriginOutOfRangeError` no se cubre: es un 422.
+
 Las validaciones siempre son 422, nunca 400. En los 5xx el cliente recibe un texto fijo y la causa real (URL, detalle
 del proveedor, traza) se escribe en el log con el `request_id`. Un `ValueError` del servicio no se traduce: es un 500,
 porque también lo lanzan errores internos; la API valida antes su entrada para que llegue como 422.
@@ -343,6 +353,7 @@ Lo calcula el dominio (`domain/summary.py`) y es lo único que recibe `AIClient.
 | `mean_temperature_c` | float |
 | `is_holiday`, `is_weekend` | bool (alguna hora del periodo) |
 | `model_mae_mw` | float \| null |
+| `weather_source` | `open-meteo` \| `fallback` (por defecto `open-meteo`, para los resúmenes guardados antes de 6.0b) |
 
 ### 4.4 Resultados de entrenamiento
 
@@ -367,13 +378,15 @@ repositorios corren contra SQLite y contra un Postgres real (`TEST_DATABASE_URL`
 | `predictions` | `run_id` + `target_time_utc` (PK), `created_at`, `origin`, `predicted_mw`, `model_version` | Previsión | Monitorización, `/history`, `/forecast/latest` |
 | `forecasts` | `run_id` (PK, el de sus 24 `predictions`), `origin`, `created_at`, `model_version`, `explanation`, `provider`, `ai_model` | Previsión (predicciones y explicación en la misma transacción); `/explain` sustituye la explicación | `/forecast/latest` |
 | `forecast_summaries` | `run_id` (PK), `summary` (JSON de `ForecastSummary`, horas locales con su desfase) | Previsión (siempre, también con `explain=false`) | `/explain` |
+| `forecast_weather_sources` | `run_id` (PK), `weather_source` (`open-meteo` \| `fallback`) | Previsión (paso 6.0b) | `/forecast/latest` |
 | `pipeline_runs` | `run_id` (PK), `kind`, `status`, `started_at`, `finished_at`, `rows`, `error` | Ingesta, entrenamiento y previsión (CLIs y `POST /forecast`); `/explain` no | `/pipeline/status` |
 | `rejected_observations` | `id` (PK), `run_id` (índice; el de la ingesta), `row_index` (posición de la fila en el origen, desde 0 y sin la cabecera), `rejection_reason`, `raw` (la fila original en JSON, con los valores tal como los leyó pandas) | Ingesta (solo añade) | `/pipeline/status` (recuento por ejecución) |
 
 Cada previsión **añade** filas: nada se sobrescribe, porque la monitorización compara después cada predicción con
-la demanda real. `forecasts`, `forecast_summaries` y `rejected_observations` llegaron en el P. III: `init_schema` crea las tablas que falten
-(no añade columnas, por eso el resumen va en su propia tabla), así que una BD anterior las recibe sin migración y sus
-ejecuciones antiguas se leen igual (sin explicación ni resumen).
+la demanda real. `forecasts`, `forecast_summaries`, `forecast_weather_sources` y `rejected_observations` llegaron en el
+P. III: `init_schema` crea las tablas que falten (no añade columnas, por eso el resumen y el origen del tiempo van en
+sus propias tablas), así que una BD anterior (también la de Neon) las recibe sin migración y sus ejecuciones antiguas
+se leen igual (sin explicación, resumen ni `weather_source`).
 
 ### 4.6 Configuración (`.env`)
 
