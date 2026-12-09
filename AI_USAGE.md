@@ -390,3 +390,17 @@
   `provided`, test de flechas discontinuas más estricto, comentarios de `smoke.yml` y un solo comando de exportación.
 - Verificación: 958 passed; el diagrama renderiza (revisado en imagen; la versión horizontal era ilegible y se pasó
   a vertical).
+
+### 6.2 — README para alguien de fuera
+- Hecho: cabecera con las URL desplegadas y el flujo del sistema, inicio rápido, valor de negocio (la decisión que
+  apoya y su error), tabla de la API, tests y CI al día y "Mejoras posibles"; el resto (datos, modelo, IA, despliegue,
+  limitaciones) se conserva.
+- Decisiones del usuario: presentar el valor como operación del día en curso (no puja en el mercado diario), tras
+  comprobar que la ejecución de las 05:00 cubre las 24 h siguientes a la última hora publicada; ~48 h, como mejora.
+- Review (5): corregidos el valor de negocio (lo anterior), el reintento de las 08:00 ante una previsión antigua lanzada
+  hoy, respuestas de Open-Meteo ilegibles (ahora van al tiempo de respaldo, no a un 500) y `forecast_from_here` con
+  datos de más de 5 días (para antes de ingerir); `ApiClient.forecast` se queda (lo usan los tests), con nota.
+- Error del agente: el primer borrador afirmaba que `requirements-dev.txt` trae `httpx` y que se testea la
+  concurrencia de los workflows, y repetía sin comprobarlo que la previsión sirve para el mercado diario.
+- Verificación: clon limpio desde GitHub con Python 3.12 siguiendo solo el README: `bootstrap_data` en 17 s,
+  `forecast`, `Smoke OK` contra su API y el dashboard renderizado sin errores contra ella.
