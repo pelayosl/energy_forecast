@@ -301,7 +301,7 @@ Si el fichero no existe o el schema es inválido, `ingest` termina con exit code
 
 | Columna | Tipo | Notas |
 |---|---|---|
-| `time_utc` | datetime UTC | Una fila por hora, sin duplicados |
+| `time_utc` | datetime UTC | Una fila por hora, en punto (`off_hour_time_utc` si no), sin duplicados |
 | `time_local` | datetime | `Europe/Madrid` |
 | `load_mw` | float | Objetivo. Rango válido `15.000–50.000`; NaN permitido (apagón) |
 | `temperature_2m` | float | °C, `-20–50` |
@@ -421,6 +421,14 @@ no hay previsión para ese origen; 409 `summary_not_stored` si se guardó antes 
 un `POST /forecast` nuevo). Dos `/explain` simultáneos sobre la misma previsión: gana el último (aceptado; no hay
 bloqueo).
 
+**Límite de llamadas** ([`api/rate_limit.py`](energy_forecast/api/rate_limit.py), paso 6.4). `POST /forecast` y
+`POST /explain` no piden token y cada llamada puede gastar una petición a Open-Meteo y otra a la IA de pago, así que
+comparten un presupuesto de **6 llamadas por minuto y proceso** (ventana deslizante). Por encima: 429 `rate_limited`
+con `Retry-After` en segundos, antes de validar el cuerpo o construir el servicio (una petición que luego da 422
+también cuenta); las rechazadas con 429 no cuentan. No es por
+cliente (detrás del proxy de Render todos parecen iguales): limita el gasto de la API, no reparte entre clientes. Las
+lecturas y `POST /pipeline/run` (con token) no tienen límite.
+
 En `/history`, `end` por defecto es la última hora con demanda conocida y `start`, una semana antes; las fechas sin
 zona son UTC (igual que `origin`). Cada hora lleva la demanda real (o `null`) y la predicción **más reciente** para
 ella (`null` si no hay): si varias ejecuciones predijeron la misma hora, gana la de origen más reciente (menor
@@ -456,7 +464,7 @@ cuerpo, `{"error": {"code": str, "message": str, "request_id": str}}` (`ErrorRes
 | `SummaryNotStoredError`: la previsión se guardó sin resumen | 409 | `summary_not_stored` | Mensaje de la excepción |
 | `PipelineAlreadyRunningError`: ya hay una ejecución del pipeline en curso | 409 | `pipeline_running` | Mensaje de la excepción |
 | `DataLoadError`: el dataset (ruta o URL) no se pudo leer (`/pipeline/run`) | 502 | `dataset_unavailable` | Texto fijo (el mensaje puede llevar rutas) |
-| `AppError` de la propia API: token (401 `unauthorized`, 503 `pipeline_run_disabled`) | el suyo | el suyo | el suyo |
+| `AppError` de la propia API: token (401 `unauthorized`, 503 `pipeline_run_disabled`), límite de llamadas (429 `rate_limited`, con `Retry-After`) | el suyo | el suyo | el suyo |
 | Ruta inexistente / método no permitido / otro `HTTPException` | 404 / 405 / el suyo | `not_found` / `method_not_allowed` / `http_<código>` | El de Starlette (texto fijo si es 5xx) |
 | Cualquier otra excepción | 500 | `internal_error` | Texto fijo, sin traza |
 

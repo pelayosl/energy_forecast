@@ -412,3 +412,16 @@
 - Decisiones del usuario: sin guion de demo, plan B ni ensayo, porque la presentación ya se hizo (2-12-2026).
 - Error del agente: escribió el guion y las capturas sin preguntar si la presentación seguía pendiente; el subagente
   de review mostró las líneas no secretas de `.env` (filtró claves y tokens), algo que AGENTS.md prohíbe.
+
+### 6.4 — Revisión de riesgos
+- Hecho: límite común de 6 llamadas/min a `POST /forecast` y `/explain` (429 `rate_limited`); `max_tokens` 400;
+  huella del CSV en el log de cada ingesta; SQLite documentado en RELEASE. Cobertura 98,9 %.
+- Decisiones del usuario: límite de llamadas en vez de token; 400 *tokens* con una prueba real de pago; SQLite
+  solo documentado (producción usa Postgres).
+- Review (9 + 7): corregidos filas fuera de la hora en punto, URL SQLite en memoria, `LOG_LEVEL` (minúsculas,
+  WARN/FATAL), origen del CLI en UTC y respuestas de NVIDIA mal formadas; rechazados 4 hallazgos que describían el
+  árbol antiguo y el bloqueo global del límite (decisión del usuario). `/security-review` no arrancó (sin
+  `origin/HEAD`): revisión manual de endpoints, token, SQL y logs, sin hallazgos nuevos.
+- Error del agente: lanzó una vez el test de pago de NVIDIA sin `-m "not integration"`; los subagentes de review
+  volvieron a leer `.env` (la línea `LOG_LEVEL`).
+- Verificación: 987 passed; integración 3 passed; test real de NVIDIA en verde con 400 *tokens*.

@@ -483,7 +483,8 @@ https://energy-forecast-api-6n6k.onrender.com/docs). Las respuestas son los cont
 
 Todos los errores tienen el mismo cuerpo, `{"error": {"code", "message", "request_id"}}`, con el `request_id` también
 en la cabecera `X-Request-ID` y en el log de la API; los datos inválidos son 422 y los fallos de un servicio externo
-502/504 (tabla completa en [`ARCHITECTURE.md`](ARCHITECTURE.md) §4.2).
+502/504. `POST /forecast` y `POST /explain` no piden token y comparten un límite de 6 llamadas por minuto (429
+`rate_limited`, con `Retry-After`), porque cada una puede gastar una llamada a la IA de pago (tabla completa en [`ARCHITECTURE.md`](ARCHITECTURE.md) §4.2).
 
 ## Despliegue
 

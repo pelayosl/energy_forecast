@@ -38,9 +38,10 @@ Proyecto III añade:
 | Error mayor a mediodía | Autoconsumo solar y radiación media de 5 ciudades: MAE de 929 MW a las 13:00 frente a 360 MW a las 4:00 | Analizado en [README → Limitaciones](README.md#mayor-error-a-mediodía-autoconsumo-solar-y-radiación-agregada) |
 | Render gratuito duerme los servicios | La primera visita tras 15 min sin tráfico tarda ~1 min | Abrir el dashboard un par de minutos antes de usarlo |
 | Cuota diaria de Open-Meteo por IP, compartida en Render | Algunos días la previsión se hace con el tiempo de la semana anterior (aviso naranja) | Reintento a las 08:00 y `forecast_from_here` |
-| `POST /forecast` y `POST /explain` no piden token ni limitan peticiones | Cualquiera puede gastar llamadas a la IA de pago y cuota de Open-Meteo | Se revisa en el paso 6.4 |
-| El *asset* `dataset-latest` se sustituye cada día | No queda registro de la versión exacta del CSV que leyó cada ingesta | Se revisa en el paso 6.4 |
-| Respuestas de NVIDIA cortadas a 200 *tokens* | Algunas explicaciones salen del mock (`mock-fallback`); visto dos veces en el test real | Se revisa en el paso 6.4 |
+| `POST /forecast` y `POST /explain` no piden token | Comparten un límite de 6 llamadas por minuto y proceso (429 `rate_limited`): el gasto queda acotado, pero el límite es común: mientras alguien lo siga agotando, los demás reciben 429 | Decisión del usuario (6.4): límite en vez de token, para que el botón del dashboard siga funcionando sin secretos |
+| El *asset* `dataset-latest` se sustituye cada día | El fichero de cada ingesta no se conserva | Cada ingesta registra en el log una huella del contenido (`fingerprint=`) y su primera y última hora; guardar copias fechadas sería un cambio en dsia-dataset |
+| Respuestas largas de NVIDIA | Con `max_tokens=200` se cortaban y salía el texto del mock; ahora 400 (el test real pasa) | Si vuelve a cortarse, el texto sigue saliendo del mock (`mock-fallback`), nunca falla la previsión |
+| Bloqueos de escritura de SQLite durante `/pipeline/run` | Solo en local y Docker (producción usa Postgres): una ingesta tarda 1,6 s y SQLite espera hasta 5 s antes de fallar | Decisión del usuario (6.4): documentado, sin WAL |
 
 ## Comprobación hecha (2026-12-09)
 
