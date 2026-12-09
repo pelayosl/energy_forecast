@@ -320,3 +320,14 @@
 - Error del agente: lanzó el smoke antes de que el deploy nuevo estuviera live; despertó la instancia antigua
   (SQLite) y dio OK. Se vio por la versión del modelo y se redesplegó.
 - Verificación: 865 passed (287 contra Postgres); en Render, el forecast sigue tras reiniciar el servicio.
+
+### 5.5 — Empaquetado Docker (alternativa local)
+- Hecho: `Dockerfile` (Python 3.12, usuario no root), `.dockerignore` y `docker-compose.yml` con `bootstrap` → API →
+  dashboard y los mismos comandos de arranque que en Render (un test lo comprueba contra `render.yaml`).
+- Decisiones del usuario: servicio `bootstrap` de una vez, SQLite en volúmenes, `.env` opcional leído al arrancar.
+- Review (5): corregidos todos: reentrenar en cada `up` (un modelo viejo sobrevivía a un cambio de código), arrancar
+  sin red si ya hay modelo, fijar `MODEL_PATH`/`REPORTS_DIR` frente a `.env`, construir la imagen una sola vez y
+  documentar Compose 2.24+.
+- Verificación: 8 tests nuevos (primero en rojo); `docker compose up` desde cero: `Smoke OK`, las dos vistas del
+  dashboard sin errores contra la API del compose, la previsión sigue tras `down` + `up` y, con el CSV inaccesible,
+  la API arranca con el modelo del volumen.
