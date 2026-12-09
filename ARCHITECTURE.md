@@ -9,39 +9,187 @@ Las piezas marcadas como **(P. III)** se añaden en el Proyecto III sin cambiar 
 
 ## 1. Vista de sistema
 
-```text
- FUENTES EXTERNAS          PRODUCTOR DE DATOS            ESTE REPOSITORIO                      CLIENTE
-──────────────────────────────────────────────────────────────────────────────────────────────────────────
- Energy-Charts ─┐
-                ├──► dsia-dataset ──► energy_weather_es_hourly.csv ┄┄┄► ingest ──► BD
- Open-Meteo ────┘   (build_dataset                                       (CLI)      ▲
- (archive)           --update)                                                      │
-                                                                                    │
- Open-Meteo ◄──────── previsión meteo próximas 24 h ─────────┐                      │
- (forecast)                                                  │                      │
-                                                         ┌───┴──────────────────────┴───┐
- NVIDIA API   ◄─────── AIClient (mock | nvidia) ─────────│ ForecastService              │
-                                                         │  ▲ CLI forecast              │
-                                                         │  ▲ API (P. III)              │◄────► Dashboard
-                                                         └───▲──────────────────────────┘ HTTP  (P. III)
-                                                             │ carga model.joblib
-                              CLI train ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
-                              (lee BD → entrena → guarda modelo + métricas)
+### 1.1 Diagrama
 
- ──── en tiempo de ejecución      ┄┄┄┄ batch / offline
+El sistema convierte datos abiertos de demanda y meteorología en una **previsión horaria de la demanda de España para
+las próximas 24 h**, explicada en lenguaje natural, que se publica cada mañana sin intervención manual. Línea continua:
+flujo de datos; discontinua: control, monitorización y caminos de error. Colores: azul, datos guardados;
+gris, sistemas externos; rojo, rechazos; naranja, control. Imagen exportada:
+[`docs/arquitectura_sistema.svg`](docs/arquitectura_sistema.svg) (y en
+[PNG](docs/arquitectura_sistema.png)), generada con
+`npx -y @mermaid-js/mermaid-cli@11 -i docs/arquitectura_sistema.mmd -o docs/arquitectura_sistema.svg -b white` (y
+`-o docs/arquitectura_sistema.png -s 2` para el PNG). `docs/arquitectura_sistema.mmd` es este mismo bloque (un test
+comprueba que no se separan).
+
+```mermaid
+flowchart TB
+    subgraph FUENTES["Fuentes de datos (externas)"]
+        EC["Energy-Charts<br/>demanda horaria real de España"]
+        OMA["Open-Meteo archive<br/>tiempo observado en 5 ciudades"]
+    end
+    DS["dsia-dataset · cada día 04:00 UTC<br/>une demanda y tiempo por hora,<br/>marca festivos e interpolaciones"]
+    RAW[("Raw / Bronze<br/>energy_weather_es_hourly.csv<br/>release dataset-latest de GitHub<br/>(historia completa, se sustituye cada día)")]
+
+    subgraph REPO["energy_forecast (este repositorio)"]
+        PIP{{"PipelineService (dentro de la API)<br/>ingest → train si falta → forecast,<br/>una ejecución a la vez, para en el primer fallo"}}
+        ING["Ingesta · IngestionService<br/>descarga el CSV completo por HTTPS"]
+        VAL["Validación y calidad · validator<br/>contrato de columnas, tipos, UTC,<br/>duplicados, rangos de demanda y tiempo"]
+        QUA[("Cuarentena · rejected_observations<br/>fila original + motivo + run_id")]
+        REP["Reprocesamiento<br/>se corrige en origen; la siguiente<br/>ingesta idempotente la recoge"]
+        SIL[("Silver · observations<br/>una fila por hora UTC (upsert)")]
+        FEA["Gold · features<br/>retardos ≥ 24 h, medias móviles,<br/>calendario, festivos, tiempo"]
+        TRA["Entrenamiento · TrainingService<br/>naive, ridge y HGB; elige el mejor<br/>en validación, mide en test"]
+        MOD[("Modelo<br/>model.joblib + metrics.json")]
+        MOT["Motor de decisión · ForecastService<br/>24 predicciones + resumen: pico, valle,<br/>cambio frente a la semana anterior"]
+        GLD[("Gold · predictions, forecasts,<br/>forecast_summaries, forecast_weather_sources<br/>Postgres en Neon")]
+        API["Serving · API FastAPI en Render<br/>GET /forecast/latest, /history, /metrics,<br/>/model, /health, /pipeline/status<br/>POST /forecast, /explain, /pipeline/run"]
+        DSH["Dashboard Streamlit en Render<br/>previsión, real frente a previsto,<br/>vista de operación"]
+    end
+
+    OMF["Open-Meteo forecast<br/>tiempo previsto de las 24 h<br/>(si falla: el observado hace 7 días)"]
+    LLM["NVIDIA API Catalog (LLM)<br/>redacta la explicación del resumen<br/>(si falla: texto mock)"]
+    USR["Usuario de negocio<br/>operador de red, comercializadora:<br/>programa centrales y puja en el mercado diario"]
+
+    ORQ{{"Orquestador<br/>GitHub Actions daily-pipeline 05:00 UTC<br/>+ reintento 08:00; despierta la API<br/>y lanza la ejecución con un token"}}
+    MON{{"Monitorización<br/>pipeline_runs y /pipeline/status, /health,<br/>MAE real y drift en /metrics,<br/>smoke test, logs con request_id"}}
+
+    EC --> DS
+    OMA --> DS
+    DS -- "publica" --> RAW
+    RAW -- "CSV" --> ING
+    ING --> VAL
+    VAL -- "filas válidas" --> SIL
+    VAL -. "filas rechazadas" .-> QUA
+    QUA -.-> REP
+    REP -. "re-ingesta" .-> ING
+    SIL --> FEA
+    FEA --> TRA
+    TRA --> MOD
+    FEA --> MOT
+    MOD --> MOT
+    OMF -- "tiempo previsto" --> MOT
+    MOT -- "resumen" --> LLM
+    LLM -- "explicación" --> MOT
+    MOT --> GLD
+    GLD --> API
+    SIL -- "demanda real" --> API
+    MOD -- "versión y métricas" --> API
+    API -- "HTTP" --> DSH
+    DSH --> USR
+
+    ORQ -. "POST /pipeline/run" .-> PIP
+    PIP -.-> ING
+    PIP -.-> TRA
+    PIP -.-> MOT
+    MON -.-> ING
+    MON -.-> VAL
+    MON -.-> MOT
+    MON -.-> API
+
+    classDef store fill:#e8f1fb,stroke:#3b6ea8
+    classDef ext fill:#f2f2f2,stroke:#888
+    classDef ctrl fill:#fff4e0,stroke:#c98a1b,stroke-dasharray:4 3
+    classDef err fill:#fdecea,stroke:#b3423a
+    class RAW,QUA,SIL,MOD,GLD store
+    class EC,OMA,DS,OMF,LLM ext
+    class ORQ,MON,PIP ctrl
+    class QUA,REP err
 ```
+
+### 1.2 Qué hace cada componente
+
+Ningún componente es *streaming*: los datos llegan una vez al día y la decisión de negocio (programar centrales, pujar
+en el mercado diario) se toma una vez al día. **Batch** = lo lanza el orquestador o el despliegue; **petición** = se
+ejecuta al llegar una petición HTTP.
+
+| Componente | Qué hace para el problema | Modo | Almacena | Transforma | Lógica de negocio | Controla | Consume resultados |
+|---|---|---|---|---|---|---|---|
+| Energy-Charts, Open-Meteo archive | Demanda real y tiempo observado: la historia de la que aprende el modelo | — | ✓ (suyo) | | | | |
+| `dsia-dataset` (repo aparte) | Une ambas fuentes en una fila por hora y publica el CSV a las 04:00 UTC | Batch | ✓ (release) | ✓ | | | |
+| Raw / Bronze: CSV `dataset-latest` | Datos originales tal como los publica la fuente: la historia completa desde 2019, sustituida cada día por la versión nueva | — | ✓ | | | | |
+| Ingesta (`IngestionService`) | Lee el CSV completo y registra la ejecución | Batch | | | | | |
+| Validación (`domain/validator.py`) | Aplica el contrato de [§4.1](#41-entrada-csv-de-dsia-dataset): tipos, UTC, duplicados, rangos | Batch | | ✓ | ✓ (reglas de calidad) | | |
+| Cuarentena (`rejected_observations`) | Guarda cada fila rechazada con su motivo, sin perderla | Batch | ✓ | | | | |
+| Silver (`observations`) | Serie horaria limpia y tipada: la fuente de verdad tras la ingesta | — | ✓ | | | | |
+| Gold: *features* (`domain/features.py`) | Convierte la serie en variables que el modelo entiende (retardos, calendario, tiempo) | Batch y petición | | ✓ | ✓ | | |
+| Entrenamiento (`TrainingService`) | Compara modelos con partición temporal y guarda el mejor y sus métricas | Batch | ✓ (modelo) | ✓ | ✓ | | |
+| Open-Meteo forecast | Tiempo previsto para las 24 h que se predicen | Batch | | | | | |
+| Motor de decisión (`ForecastService`) | Predice las 24 h, calcula pico, valle y cambio semanal, pide la explicación y lo guarda todo junto | Batch y petición (`POST /forecast`) | | ✓ | ✓ | | |
+| LLM (NVIDIA, mock de respaldo) | Redacta en lenguaje natural el resumen ya calculado; nunca calcula cifras | Batch y petición (`/explain`) | | | | | ✓ |
+| Gold: previsiones (`predictions`, `forecasts`, …) | Historial de todas las previsiones, para servirlas y medir su error real | — | ✓ | | | | |
+| API FastAPI | Sirve previsión, histórico, métricas y estado; recibe la ejecución programada | Petición | | | | | ✓ |
+| Dashboard Streamlit | Muestra la previsión, su explicación, el error real y el estado del sistema | Petición | | | | | ✓ |
+| Usuario de negocio | Decide programación de centrales y pujas con la previsión | — | | | ✓ (decide) | | ✓ |
+| Orquestador (GitHub Actions) | Despierta la API y lanza la ejecución diaria con un token; la repite a las 08:00 si hace falta | Batch | | | | ✓ | |
+| `PipelineService` (en la API) | Ordena los pasos, entrena solo si falta el modelo, una ejecución a la vez, para en el primer fallo | Batch | | | | ✓ | |
+| Despliegue (Render build) | Ingiere y entrena al desplegar (`bootstrap_data`), para que la API arranque con modelo | Batch | | | | ✓ | |
+| Monitorización (`pipeline_runs`, `/health`, `/metrics`, smoke test) | Registra cada ejecución, mide el error real y la deriva, avisa si algo falla | Batch y petición | ✓ (`pipeline_runs`) | | | | ✓ |
+
+### 1.3 Flujos
+
+**Flujo de datos.** Energy-Charts y Open-Meteo *archive* → `dsia-dataset` publica el CSV horario (Raw/Bronze, un
+*asset* de la release `dataset-latest` con toda la historia, que se sustituye cada día) → la ingesta lo descarga entero → la validación separa filas válidas y
+rechazadas → las válidas se escriben en `observations` (Silver) con un *upsert* por `time_utc`, y las rechazadas en
+`rejected_observations` con su motivo → a partir de Silver se calculan las *features* (Gold) para entrenar y para
+predecir → el modelo predice las 24 h con el tiempo previsto por Open-Meteo → predicciones, resumen y explicación se
+guardan juntos en Postgres (Gold) → la API los sirve y el dashboard los muestra junto a la demanda real.
+
+**Flujo de control.** `dsia-dataset` publica a las 04:00 UTC. A las 05:00 UTC GitHub Actions (`daily-pipeline`)
+despierta la API y llama a `POST /pipeline/run` con un token; `PipelineService` ejecuta `ingest` → `train` (solo si no
+hay modelo) → `forecast` de uno en uno (un candado impide dos ejecuciones a la vez) y para en el primer fallo,
+devolviendo el error de ese paso. Cada paso queda en `pipeline_runs` con su estado. Errores y reintentos: el cliente de
+Open-Meteo reintenta con *backoff*; si aun así falla, la previsión usa el tiempo observado una semana antes (paso 6.0b);
+si el LLM falla, el texto mock; a las 08:00 UTC el workflow se repite si ese día no hay una previsión correcta o la
+última usó ese tiempo de respaldo, y el operador puede rehacerla con el tiempo pedido desde otra IP (paso 6.0c). Todo es
+**idempotente**: la ingesta reescribe las mismas horas, la cuarentena solo añade y cada previsión se añade sin borrar
+las anteriores (la más nueva es la que se sirve), así que repetir una ejecución fallida es seguro. Monitorización:
+`/pipeline/status` y `/health` (modelo, BD, última ejecución, proveedor IA, deriva), `/metrics` (MAE real frente al de
+test y deriva si lo supera 1,5 veces), el workflow `smoke` y logs con `request_id`.
+
+**Flujo de negocio.** Cada mañana, antes del cierre del mercado diario (12:00 CET), el usuario abre el dashboard y ve
+la demanda prevista hora a hora para las 24 h siguientes, el pico y el valle, cuánto cambia frente a la misma franja
+de la semana anterior y un texto que lo explica (festivo, temperatura, fin de semana). Con eso un operador decide qué
+centrales programar y cuánta reserva tener para las rampas de mañana y tarde, y una comercializadora decide cuánta
+energía comprar en cada hora; un error menor se traduce en menos desvíos que pagar en los mercados de ajuste. El
+error real (MAE de las horas ya conocidas) y el aviso de deriva le dicen cuánto fiarse de la previsión de hoy.
+
+### 1.4 ETL frente a ELT
+
+Es **ETL**: se valida y se tipa **antes** de cargar en la base de datos, y las *features* se calculan en Python, no en
+SQL. Motivos:
+
+- **Calidad antes de la carga.** Una fila mal formada (hora duplicada, demanda fuera de rango) no debe llegar nunca a
+  la serie de la que aprende el modelo; validar antes de cargar mantiene `observations` limpia por construcción y
+  las rechazadas quedan en cuarentena con su fila original, que es lo que ELT conservaría en bruto.
+- **El crudo está fuera y se puede regenerar.** La release de `dsia-dataset` es la capa Raw: cada día publica la
+  historia completa desde 2019 y la puede reconstruir desde las fuentes (`build_dataset`), así que no hace falta
+  copiarla a la base de datos para re-transformarla. Lo que no se guarda es **la versión exacta** que leyó cada
+  ingesta (el *asset* se sustituye): si la fuente corrige un dato antiguo, solo queda el valor nuevo. Para esta
+  previsión basta, porque las filas rechazadas sí se guardan tal cual en la cuarentena; si hiciera falta auditar
+  cada versión, se publicarían *assets* con fecha o se guardaría un *hash* del CSV en `pipeline_runs`.
+- **Volumen pequeño.** Unas 70.000 filas horarias (~7 MB): la transformación cabe en memoria en segundos, y la base de
+  datos (SQLite en local, Postgres gratuito en Neon) no es un *warehouse* donde convenga transformar con SQL.
+- **Una sola implementación de las *features*.** El entrenamiento y la previsión usan las mismas funciones del dominio
+  (`build_training_frame`, `build_inference_frame`); en SQL habría dos versiones que mantener iguales.
+
+ELT tendría sentido con varias fuentes grandes que se quisieran reanalizar con SQL en un *warehouse*; aquí sería
+más infraestructura sin beneficio.
+
+### 1.5 Notas
 
 - `dsia-dataset` es un productor externo: solo se consume su CSV, nunca se importa su código.
 - El CSV solo se lee en la ingesta. Después, la **base de datos es la fuente de verdad**.
-- El dashboard (P. III) solo habla HTTP con la API; nunca accede a la BD ni al CSV.
-  Lo hace a través de `dashboard/api_client.py` (`API_URL`, *timeouts*, cuerpo de error → `ApiError` con su
-  `request_id`), que devuelve los mismos contratos Pydantic de la API (`domain.models`, `api.schemas`); un test
-  comprueba que el dashboard no importa nada más del paquete (ni BD ni servicios).
+- El dashboard solo habla HTTP con la API; nunca accede a la BD ni al CSV. Lo hace a través de
+  `dashboard/api_client.py` (`API_URL`, *timeouts*, cuerpo de error → `ApiError` con su `request_id`), que devuelve
+  los mismos contratos Pydantic de la API (`domain.models`, `api.schemas`); un test comprueba que el dashboard no
+  importa nada más del paquete (ni BD ni servicios).
 - La orquestación `ingest` → `train` (si hace falta) → `forecast` es un servicio, `PipelineService`
   ([`services/pipeline.py`](energy_forecast/services/pipeline.py)): orden, política de entrenamiento y parada en el
-  primer fallo (relanza el error original del paso). La usan los CLIs `pipeline` y `bootstrap_data` (sin `forecast`),
-  que solo traducen el error a exit code, y la usará la ejecución programada de la API (paso 4.3).
-  `scripts/run_pipeline.sh` lanza el CLI desde cron.
+  primer fallo (relanza el error original del paso). La usan los CLIs `pipeline` y `bootstrap_data` (sin `forecast`)
+  y `POST /pipeline/run`; en local, `scripts/run_pipeline.sh` lanza el CLI desde cron.
+- Escalabilidad: el cuello de botella es el plan gratuito (Render duerme el servicio, Open-Meteo limita por IP), no
+  el diseño. El código no depende de dónde corre: el mismo corre en Render y en Docker, y la BD cambia con
+  `DATABASE_URL`.
 
 ---
 

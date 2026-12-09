@@ -1,0 +1,72 @@
+flowchart TB
+    subgraph FUENTES["Fuentes de datos (externas)"]
+        EC["Energy-Charts<br/>demanda horaria real de España"]
+        OMA["Open-Meteo archive<br/>tiempo observado en 5 ciudades"]
+    end
+    DS["dsia-dataset · cada día 04:00 UTC<br/>une demanda y tiempo por hora,<br/>marca festivos e interpolaciones"]
+    RAW[("Raw / Bronze<br/>energy_weather_es_hourly.csv<br/>release dataset-latest de GitHub<br/>(historia completa, se sustituye cada día)")]
+
+    subgraph REPO["energy_forecast (este repositorio)"]
+        PIP{{"PipelineService (dentro de la API)<br/>ingest → train si falta → forecast,<br/>una ejecución a la vez, para en el primer fallo"}}
+        ING["Ingesta · IngestionService<br/>descarga el CSV completo por HTTPS"]
+        VAL["Validación y calidad · validator<br/>contrato de columnas, tipos, UTC,<br/>duplicados, rangos de demanda y tiempo"]
+        QUA[("Cuarentena · rejected_observations<br/>fila original + motivo + run_id")]
+        REP["Reprocesamiento<br/>se corrige en origen; la siguiente<br/>ingesta idempotente la recoge"]
+        SIL[("Silver · observations<br/>una fila por hora UTC (upsert)")]
+        FEA["Gold · features<br/>retardos ≥ 24 h, medias móviles,<br/>calendario, festivos, tiempo"]
+        TRA["Entrenamiento · TrainingService<br/>naive, ridge y HGB; elige el mejor<br/>en validación, mide en test"]
+        MOD[("Modelo<br/>model.joblib + metrics.json")]
+        MOT["Motor de decisión · ForecastService<br/>24 predicciones + resumen: pico, valle,<br/>cambio frente a la semana anterior"]
+        GLD[("Gold · predictions, forecasts,<br/>forecast_summaries, forecast_weather_sources<br/>Postgres en Neon")]
+        API["Serving · API FastAPI en Render<br/>GET /forecast/latest, /history, /metrics,<br/>/model, /health, /pipeline/status<br/>POST /forecast, /explain, /pipeline/run"]
+        DSH["Dashboard Streamlit en Render<br/>previsión, real frente a previsto,<br/>vista de operación"]
+    end
+
+    OMF["Open-Meteo forecast<br/>tiempo previsto de las 24 h<br/>(si falla: el observado hace 7 días)"]
+    LLM["NVIDIA API Catalog (LLM)<br/>redacta la explicación del resumen<br/>(si falla: texto mock)"]
+    USR["Usuario de negocio<br/>operador de red, comercializadora:<br/>programa centrales y puja en el mercado diario"]
+
+    ORQ{{"Orquestador<br/>GitHub Actions daily-pipeline 05:00 UTC<br/>+ reintento 08:00; despierta la API<br/>y lanza la ejecución con un token"}}
+    MON{{"Monitorización<br/>pipeline_runs y /pipeline/status, /health,<br/>MAE real y drift en /metrics,<br/>smoke test, logs con request_id"}}
+
+    EC --> DS
+    OMA --> DS
+    DS -- "publica" --> RAW
+    RAW -- "CSV" --> ING
+    ING --> VAL
+    VAL -- "filas válidas" --> SIL
+    VAL -. "filas rechazadas" .-> QUA
+    QUA -.-> REP
+    REP -. "re-ingesta" .-> ING
+    SIL --> FEA
+    FEA --> TRA
+    TRA --> MOD
+    FEA --> MOT
+    MOD --> MOT
+    OMF -- "tiempo previsto" --> MOT
+    MOT -- "resumen" --> LLM
+    LLM -- "explicación" --> MOT
+    MOT --> GLD
+    GLD --> API
+    SIL -- "demanda real" --> API
+    MOD -- "versión y métricas" --> API
+    API -- "HTTP" --> DSH
+    DSH --> USR
+
+    ORQ -. "POST /pipeline/run" .-> PIP
+    PIP -.-> ING
+    PIP -.-> TRA
+    PIP -.-> MOT
+    MON -.-> ING
+    MON -.-> VAL
+    MON -.-> MOT
+    MON -.-> API
+
+    classDef store fill:#e8f1fb,stroke:#3b6ea8
+    classDef ext fill:#f2f2f2,stroke:#888
+    classDef ctrl fill:#fff4e0,stroke:#c98a1b,stroke-dasharray:4 3
+    classDef err fill:#fdecea,stroke:#b3423a
+    class RAW,QUA,SIL,MOD,GLD store
+    class EC,OMA,DS,OMF,LLM ext
+    class ORQ,MON,PIP ctrl
+    class QUA,REP err

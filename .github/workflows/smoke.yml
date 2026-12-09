@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: daily-pipeline   # shared with daily-pipeline.yml: both write a forecast, so they queue, never overlap
+  group: daily-pipeline   # shared with daily-pipeline.yml: the smoke test reads what a run writes, so they queue
   cancel-in-progress: false
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
     name: Smoke test of PROD_URL
     if: ${{ vars.PROD_URL != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15   # above wake (≤ 600 s) + forecast (≤ 2 min) + metrics, so the script always reports
+    timeout-minutes: 15   # above wake (≤ 600 s) + the reads, so the script always reports
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
