@@ -413,6 +413,51 @@ cifras. Con `--no-explain`, los tres campos son `null`. El CLI imprime además l
 
 Los informes `forecast_*.json` no se versionan: se regeneran con cada ejecución.
 
+## Despliegue
+
+Render, plan gratuito, región Frankfurt. Todo está declarado en el Blueprint [`render.yaml`](render.yaml).
+
+| | |
+|---|---|
+| API | https://energy-forecast-api-6n6k.onrender.com (`/docs`, `/health`) |
+| Dashboard | https://energy-forecast-dashboard-6n6k.onrender.com |
+| Versión | `0.9.0rc1` (tag `v0.9.0-rc1`); la devuelve `/health` en `version` |
+| Rama desplegada | la del Blueprint (`phase5/deploy` hasta fusionar la fase 5; después `main`): cada commit en ella se despliega solo |
+| Build (API) | `pip install -r requirements.txt && python -m energy_forecast.cli.bootstrap_data`: ingiere el CSV publicado en Neon (sin duplicar) y entrena el modelo |
+| Arranque | los comandos de [API y dashboard](#api-y-dashboard) con `--host 0.0.0.0 --port $PORT` |
+| Base de datos | Postgres en Neon (`DATABASE_URL`); el modelo vive en el disco efímero y se reentrena en cada build |
+| Smoke | `python scripts/smoke_test.py https://energy-forecast-api-6n6k.onrender.com`, o el workflow manual `smoke` |
+| Ejecución diaria | workflow `daily-pipeline` (05:00 UTC) → `POST /pipeline/run` con `PIPELINE_TOKEN` |
+
+**Variables.** Las que no son secretas tienen su valor en `render.yaml` (`DATASET_PATH`, `AI_PROVIDER=nvidia`,
+`LOG_LEVEL`). Las secretas nunca están en el repositorio:
+
+- `NVIDIA_API_KEY` y `DATABASE_URL` se introducen a mano en *Environment* del servicio.
+- `PIPELINE_TOKEN` lo genera Render; la misma cadena va en el secreto `PIPELINE_TOKEN` de GitHub.
+- El dashboard solo necesita `API_URL` (la URL pública de la API).
+
+En GitHub, además, la variable `PROD_URL` (la URL de la API) la usan `daily-pipeline` y `smoke`.
+
+**Publicar una versión.**
+
+1. Subir `__version__` en [`energy_forecast/__init__.py`](energy_forecast/__init__.py) y la fila *Versión* de esta
+   tabla (un test comprueba que coinciden).
+2. Hacer commit y push a la rama desplegada: Render construye y despliega solo.
+3. `git tag v<versión> && git push origin v<versión>`.
+4. Pasar el smoke test: `/health` debe devolver la versión nueva.
+
+**Volver atrás (rollback).**
+
+1. En Render, API → *Events* (o *Deploys*) → el último despliegue bueno → **Rollback** → *Rollback to this deploy*.
+   Reutiliza el build de ese despliegue sin reconstruir, con su código, su modelo y sus variables.
+2. Pasar el smoke test: `/health` debe devolver la versión anterior.
+3. Un rollback desde el dashboard **desactiva el auto-deploy**, para que el siguiente commit no deshaga la vuelta
+   atrás. Cuando el arreglo esté en la rama, en *Settings* → *Auto-Deploy* → **On Commit**; Render despliega entonces
+   el último commit.
+
+Neon no vuelve atrás con el código: un rollback solo es seguro mientras el esquema no cambie de forma incompatible.
+Hoy solo se añaden tablas, nunca se quitan ni se cambian columnas.
+
 ## Tests
 
 ```bash
