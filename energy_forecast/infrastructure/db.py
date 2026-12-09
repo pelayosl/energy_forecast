@@ -70,8 +70,8 @@ forecast_summaries = Table(
     Column("summary", Text, nullable=False),
 )
 
-# Where each forecast's weather came from (step 6.0b): "open-meteo", or "fallback" (the observed weather of a
-# week earlier). Its own table for the same reason as `forecast_summaries`; runs saved before 6.0b have no row.
+# Where each forecast's weather came from (step 6.0b): "open-meteo", "fallback" (the observed weather of a week
+# earlier) or "provided" (sent with `POST /pipeline/run`, step 6.0c). Its own table for the same reason as `forecast_summaries`; runs saved before 6.0b have no row.
 forecast_weather_sources = Table(
     FORECAST_WEATHER_SOURCES_TABLE,
     metadata,

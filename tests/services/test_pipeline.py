@@ -42,8 +42,8 @@ class StubSteps:
     def train(self, tune: bool = False):
         return self._step("train", TRAINING_RESULT, tune=tune)
 
-    def forecast(self, origin=None, explain: bool = True):
-        return self._step("forecast", FORECAST, origin=origin, explain=explain)
+    def forecast(self, origin=None, explain: bool = True, weather=None):
+        return self._step("forecast", FORECAST, origin=origin, explain=explain, weather=weather)
 
 
 class StoreWithModel(FakeModelStore):
@@ -68,7 +68,8 @@ def step_names(steps):
 def test_default_run_ingests_trains_and_forecasts_with_explanation(steps):
     result = make_service(steps).run()
 
-    assert steps.calls == [("ingest", {}), ("train", {"tune": False}), ("forecast", {"origin": None, "explain": True})]
+    assert steps.calls == [("ingest", {}), ("train", {"tune": False}), ("forecast", {"origin": None, "explain": True,
+                                                                                   "weather": None})]
     assert (result.ingestion, result.training, result.forecast) == (INGESTION_REPORT, TRAINING_RESULT, FORECAST)
 
 
@@ -107,7 +108,15 @@ def test_without_forecast_it_stops_after_training(steps):
 def test_no_explain_is_passed_to_the_forecast(steps):
     make_service(steps).run(explain=False)
 
-    assert steps.calls[-1] == ("forecast", {"origin": None, "explain": False})
+    assert steps.calls[-1] == ("forecast", {"origin": None, "explain": False, "weather": None})
+
+
+def test_provided_weather_is_passed_to_the_forecast(steps):
+    weather = object()
+
+    make_service(steps).run(weather=weather)
+
+    assert steps.calls[-1][1]["weather"] is weather
 
 
 def test_a_second_run_while_one_is_in_progress_is_rejected_without_running_anything(steps):

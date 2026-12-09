@@ -23,7 +23,8 @@ SYSTEM_PROMPT = (
     "You are a power-system analyst. Explain the demand forecast in English, in 3-4 sentences. "
     "Use only the data provided and do not invent figures. "
     "If weather_source is \"fallback\", the weather forecast was unavailable: say that the forecast uses the "
-    "observed weather of a week earlier, so it is less reliable."
+    "observed weather of a week earlier, so it is less reliable. \"open-meteo\" and \"provided\" are both a real "
+    "weather forecast: do not mention the weather source then."
 )
 MAX_TOKENS = 200
 TEMPERATURE = 0.3

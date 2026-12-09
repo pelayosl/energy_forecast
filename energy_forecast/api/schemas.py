@@ -7,7 +7,7 @@ Responses that already are domain contracts reuse them: `Forecast` (`/forecast`,
 from datetime import datetime, timezone
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from energy_forecast.domain.models import CheckStatus, Forecast, HealthChecks, IngestionReport, TrainPolicy
 
@@ -39,12 +39,13 @@ class HealthResponse(BaseModel):
 def _on_the_hour(origin: datetime) -> datetime:
     """Checked in UTC (after `_to_utc`), so `10:00+05:30` is caught."""
     if (origin.minute, origin.second, origin.microsecond) != (0, 0, 0):
-        raise ValueError("origin must be on the hour (in UTC)")
+        raise ValueError("must be on the hour (in UTC)")
     return origin
 
 
-# The origin of a forecast: UTC and on the hour
-Origin = Annotated[UtcDatetime, AfterValidator(_on_the_hour)]
+# An hour of the data (a forecast origin, a weather row): UTC and on the hour
+UtcHour = Annotated[UtcDatetime, AfterValidator(_on_the_hour)]
+Origin = UtcHour
 
 
 class ForecastRequest(BaseModel):
@@ -69,12 +70,41 @@ class ExplainResponse(BaseModel):
     ai_model: str | None
 
 
+MAX_WEATHER_HOURS = 7 * 24  # far more than `forecast_from_here` sends; bounds the body
+
+
+class WeatherHour(BaseModel):
+    """One hour of Open-Meteo's national weather forecast, as `WeatherForecastClient.next_hours` returns it."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    time_utc: UtcHour
+    temperature_2m: float
+    relative_humidity_2m: float
+    wind_speed_10m: float
+    shortwave_radiation: float
+    precipitation: float
+
+
+def _hours_once(weather: list[WeatherHour]) -> list[WeatherHour]:
+    """Checked here, before the run ingests anything: which value of a repeated hour is right is unknown."""
+    seen: set[datetime] = set()
+    for hour in weather:
+        if hour.time_utc in seen:
+            raise ValueError(f"the hour {hour.time_utc.isoformat()} appears more than once")
+        seen.add(hour.time_utc)
+    return weather
+
+
 class PipelineRunRequest(BaseModel):
     """Options of the scheduled run; an empty body means the defaults (as the daily workflow sends it)."""
     model_config = ConfigDict(extra="forbid")
 
     train: TrainPolicy = "auto"  # auto: only if there is no model · always · never
     explain: bool = True
+    # Step 6.0c: Open-Meteo's forecast fetched from another IP (`forecast_from_here`) when Render's is refused. It
+    # replaces the call to Open-Meteo; it must cover the 24 hours after the origin the run reaches after ingesting.
+    weather: Annotated[list[WeatherHour], AfterValidator(_hours_once)] | None = Field(
+        default=None, min_length=24, max_length=MAX_WEATHER_HOURS)
 
 
 class PipelineRunResponse(BaseModel):

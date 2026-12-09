@@ -14,9 +14,10 @@ class DomainModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", protected_namespaces=())
 
 
-# Where the forecast's weather came from (step 6.0b): Open-Meteo's forecast, or the observed weather of a week
-# earlier when Open-Meteo was unavailable (`domain/weather_fallback.py`)
-WeatherSource = Literal["open-meteo", "fallback"]
+# Where the forecast's weather came from: Open-Meteo's forecast; the observed weather of a week earlier when
+# Open-Meteo was unavailable (step 6.0b, `domain/weather_fallback.py`); or Open-Meteo's forecast sent by the operator
+# with `POST /pipeline/run`, fetched from another IP (step 6.0c, `domain/provided_weather.py`)
+WeatherSource = Literal["open-meteo", "fallback", "provided"]
 
 
 class HourlyPrediction(DomainModel):

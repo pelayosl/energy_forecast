@@ -12,6 +12,7 @@ from energy_forecast.domain.errors import (
     ModelNotFoundError,
     OriginOutOfRangeError,
     SummaryNotStoredError,
+    ValidationError,
 )
 from energy_forecast.domain.schema import HORIZON_HOURS, MIN_HISTORY_HOURS
 from energy_forecast.domain.validator import validate_observations
@@ -211,6 +212,38 @@ def test_an_origin_open_meteo_does_not_serve_is_not_hidden_by_the_fallback(obser
 
     with pytest.raises(OriginOutOfRangeError):
         service.forecast()
+
+
+# ---------------------------------------------------------------- weather sent by the operator (step 6.0c)
+
+
+def test_provided_weather_is_used_instead_of_open_meteo(service, weather, weather_forecast_24h, predictions):
+    # The operator fetched it from another IP when Open-Meteo refused Render's: Open-Meteo is not called
+    forecast = service.forecast(weather=weather_forecast_24h)
+
+    assert weather.origins == []
+    assert forecast.weather_source == "provided"
+    assert predictions.saved[0].weather_source == "provided"
+    assert predictions.summaries[0].weather_source == "provided"
+
+
+def test_provided_weather_gives_the_same_forecast_as_open_meteo_with_it(service, weather_forecast_24h):
+    from_open_meteo = service.forecast(explain=False)
+    provided = service.forecast(explain=False, weather=weather_forecast_24h)
+
+    assert provided.predictions == from_open_meteo.predictions
+
+
+def test_provided_weather_that_misses_the_origin_is_an_error(service, weather, weather_forecast_24h, predictions,
+                                                              runs):
+    late = weather_forecast_24h.assign(time_utc=weather_forecast_24h["time_utc"] + timedelta(hours=3))
+
+    with pytest.raises(ValidationError, match="does not cover"):
+        service.forecast(weather=late)
+
+    assert weather.origins == []  # no silent fallback to Open-Meteo: the operator sent it for a reason
+    assert predictions.saved == []
+    assert runs.get("run-1")["status"] == "error"
 
 
 # ---------------------------------------------------------------- AI explanation

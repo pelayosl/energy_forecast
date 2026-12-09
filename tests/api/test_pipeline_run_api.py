@@ -4,14 +4,17 @@ The route runs a real `PipelineService` over the fakes of `tests/fakes.py`; `/pi
 so a run made through the API is checked where the dashboard and the operator look for it.
 """
 
+from datetime import timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
 from energy_forecast.api import dependencies
 from energy_forecast.api.app import create_app
 from energy_forecast.api.dependencies import get_monitoring_service, get_pipeline_service
-from energy_forecast.api.schemas import PipelineRunResponse
+from energy_forecast.api.schemas import PipelineRunResponse, WeatherHour
 from energy_forecast.config import Settings
+from energy_forecast.domain.schema import TIME_COLUMN, WEATHER_COLUMNS
 from energy_forecast.domain.errors import PipelineAlreadyRunningError
 from energy_forecast.infrastructure.model_store import StoredModel
 from energy_forecast.services.forecast import ForecastService
@@ -19,6 +22,7 @@ from energy_forecast.services.ingestion import IngestionService
 from energy_forecast.services.monitoring import MonitoringService
 from energy_forecast.services.pipeline import PipelineService
 from energy_forecast.services.training import TrainingService
+from tests.conftest import FORECAST_ORIGIN
 from tests.fakes import (
     FakeDatasetSource,
     FakeModelStore,
@@ -110,6 +114,62 @@ def test_run_without_explanation(client):
 
     assert response.status_code == 200
     assert response.json()["forecast"]["explanation"] is None
+
+
+# --- weather sent by the operator (step 6.0c)
+
+
+def weather_rows(first_hour, hours: int) -> list[dict]:
+    """What `forecast_from_here` sends: hourly rows, `time_utc` as ISO 8601 with offset."""
+    return [{"time_utc": (first_hour + timedelta(hours=i)).isoformat(), "temperature_2m": 18.0,
+             "relative_humidity_2m": 55.0, "wind_speed_10m": 12.0, "shortwave_radiation": 0.0, "precipitation": 0.0}
+            for i in range(hours)]
+
+
+def test_the_weather_rows_have_the_weather_columns():
+    assert list(WeatherHour.model_fields) == [TIME_COLUMN, *WEATHER_COLUMNS]
+
+
+def test_run_with_provided_weather_uses_it(client):
+    # A wider window than 24 h: the run ingests first, so the origin can move forward
+    body = {"weather": weather_rows(FORECAST_ORIGIN - timedelta(hours=5), 72)}
+
+    response = client.post("/pipeline/run", headers=AUTH, json=body)
+
+    assert response.status_code == 200
+    assert response.json()["forecast"]["weather_source"] == "provided"
+
+
+def test_provided_weather_that_misses_the_origin_is_422_and_the_forecast_is_recorded(client, runs):
+    body = {"weather": weather_rows(FORECAST_ORIGIN + timedelta(hours=3), 48)}
+
+    response = client.post("/pipeline/run", headers=AUTH, json=body)
+
+    assert_error(response, 422, "validation_error")
+    assert "does not cover" in response.json()["error"]["message"]  # the operator can tell what to fix
+    assert run_kinds(runs) == [("forecast", "error"), ("ingest", "ok")]
+
+
+@pytest.mark.parametrize("weather", [
+    weather_rows(FORECAST_ORIGIN, 23),                                      # fewer than 24 hours
+    weather_rows(FORECAST_ORIGIN, 169),                                     # more than a week
+    weather_rows(FORECAST_ORIGIN + timedelta(minutes=30), 24),              # not on the hour
+    [{**row, "snow": 1.0} for row in weather_rows(FORECAST_ORIGIN, 24)],    # unknown column
+    [{k: v for k, v in row.items() if k != "precipitation"} for row in weather_rows(FORECAST_ORIGIN, 24)],
+    weather_rows(FORECAST_ORIGIN, 30) + weather_rows(FORECAST_ORIGIN + timedelta(hours=29), 1),  # hour sent twice
+], ids=["too-few", "too-many", "half-hour", "unknown-column", "missing-column", "repeated-hour"])
+def test_invalid_provided_weather_is_422_and_runs_nothing(client, runs, weather):
+    response = client.post("/pipeline/run", headers=AUTH, json={"weather": weather})
+
+    assert_error(response, 422, "validation_error")
+    assert runs.recent() == []
+
+
+def test_provided_weather_needs_the_token(client, runs):
+    response = client.post("/pipeline/run", json={"weather": weather_rows(FORECAST_ORIGIN, 24)})
+
+    assert_error(response, 401, "unauthorized")
+    assert runs.recent() == []
 
 
 def test_a_failing_step_answers_its_usual_error_and_is_recorded(client, runs):

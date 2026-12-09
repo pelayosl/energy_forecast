@@ -71,8 +71,10 @@ def test_mock_explanation_says_when_the_weather_is_last_weeks():
     assert "week earlier" not in MockClient().explain(make_summary(change_vs_last_week_pct=None))
 
 
-def test_the_prompt_asks_to_mention_the_weather_fallback():
-    assert "weather_source" in SYSTEM_PROMPT
+def test_the_prompt_explains_every_weather_source():
+    # Step 6.0c: "provided" is Open-Meteo's forecast fetched elsewhere, not something to warn about
+    for source in ("fallback", "open-meteo", "provided"):
+        assert source in SYSTEM_PROMPT
 
 
 def test_mock_explanation_with_lower_demand_than_last_week():

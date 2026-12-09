@@ -85,6 +85,15 @@ def test_a_forecast_made_with_last_weeks_weather_is_retried(check, monkeypatch, 
     assert "last week's weather" in capsys.readouterr().out
 
 
+def test_a_forecast_with_weather_sent_by_the_operator_is_not_retried(check, monkeypatch):
+    # Step 6.0c: `forecast_from_here` replaced the fallback with Open-Meteo's forecast fetched elsewhere
+    answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),
+               ("GET", "/forecast/latest"): (200, {"weather_source": "provided"})}
+    monkeypatch.setattr(check, "urllib_fetch", lambda base_url: make_fetch(check, answers))
+
+    assert check.main(["https://api.example"], today=TODAY) == 0
+
+
 def test_an_api_from_before_the_weather_source_counts_as_open_meteo(check, monkeypatch):
     # Rolling out 6.0b: the workflow on `main` may run before Render serves the new API
     answers = {("GET", "/health"): HEALTH, ("GET", STATUS_PATH): (200, status(run("2026-12-10T05:01:12Z"))),

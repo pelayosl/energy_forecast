@@ -199,7 +199,7 @@ def test_provider_badge(provider, color):
         assert "failed" in label
 
 
-@pytest.mark.parametrize("source", ["open-meteo", None])
+@pytest.mark.parametrize("source", ["open-meteo", "provided", None])  # provided: Open-Meteo's, from another IP
 def test_no_weather_badge_with_open_meteo_weather(source):
     # None: forecasts stored before step 6.0b, all made with Open-Meteo
     assert weather_badge(source) is None
