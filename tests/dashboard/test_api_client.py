@@ -270,6 +270,17 @@ def test_long_calls_get_a_longer_timeout_than_reads():
     assert timeouts["/forecast"] == timeouts["/explain"] > timeouts["/health"]
 
 
+def test_wake_waits_longer_than_any_call_for_a_sleeping_render_service():
+    timeouts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, text=_health_json())
+
+    assert isinstance(mock_client(handler).wake(), HealthResponse)
+    assert timeouts[0] >= 90  # a cold start on Render takes ~20-60 s; `/forecast` and `/explain` wait 60 s
+
+
 # --- Configuration -----------------------------------------------------------------------------------------------
 
 

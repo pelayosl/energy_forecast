@@ -13,6 +13,7 @@ from energy_forecast.domain.models import Forecast, History, LiveMetrics, Pipeli
 
 READ_TTL = "60s"  # reads are cheap for the API; this only avoids refetching on every widget change
 HEALTH_TTL = "10s"  # the operations view should notice a failure quickly
+AWAKE_TTL = "5m"  # Render puts the API to sleep after 15 idle minutes; within 5 it was just answering
 MAX_RECORDED_ERRORS = 20
 ERRORS_KEY = "api_errors"  # newest first; the operations view (3.3) lists them
 
@@ -20,6 +21,23 @@ ERRORS_KEY = "api_errors"  # newest first; the operations view (3.3) lists them
 @st.cache_resource
 def get_client() -> ApiClient:
     return ApiClient.from_env()
+
+
+@st.cache_data(ttl=AWAKE_TTL, show_spinner=False)
+def _wake() -> bool:
+    get_client().wake()
+    return True  # failures raise, so they are not cached
+
+
+def ensure_awake() -> None:
+    """Before the pages read: waits, with a notice, for an API that Render put to sleep. A failure is not shown
+    here: the pages' own calls fail next and show it with their request ids."""
+    with st.spinner("Waking up the API… a free Render service sleeps when idle and takes up to a minute to start",
+                    show_time=True):  # Streamlit shows it only after 0.5 s, so an awake API shows nothing
+        try:
+            _wake()
+        except ApiClientError:
+            pass
 
 
 @st.cache_data(ttl=READ_TTL, show_spinner=False)

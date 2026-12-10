@@ -591,7 +591,8 @@ Las llamadas reales a Open-Meteo y NVIDIA solo se prueban en local.
 ### Despliegue en planes gratuitos
 
 - **Render duerme el servicio** tras 15 min sin tráfico: la primera petición tarda ~1 min (el smoke test y el workflow
-  diario esperan hasta 5 min). Antes de una demo, abrir el dashboard un par de minutos antes.
+  diario esperan hasta 5 min). El dashboard despierta la API antes de leer: espera hasta 90 s con el aviso
+  *Waking up the API…* (antes leía con 10 s y la primera visita fallaba con *did not answer in time*).
 - **Open-Meteo limita por IP** y las IP de salida de Render son compartidas: a ratos responde 429 (el cliente ya no
   espera el `Retry-After`). A veces se agota la **cuota diaria** de esa IP (visto el 2026-12-09). Por eso (paso 6.0) el dashboard y el smoke
   test solo leen la previsión guardada, y (paso 6.0b) si Open-Meteo falla la previsión se hace con el **tiempo

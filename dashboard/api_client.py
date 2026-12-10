@@ -26,6 +26,8 @@ REQUEST_ID_HEADER = "X-Request-ID"
 Timeout = float | tuple[float, float, float, float]  # seconds, or (connect, read, write, pool)
 READ_TIMEOUT: Timeout = 10.0
 LONG_TIMEOUT: Timeout = (10.0, 60.0, 60.0, 60.0)
+# A free Render service sleeps after 15 idle minutes and takes ~20-60 s to boot; Render's proxy holds the request
+WAKE_TIMEOUT: Timeout = 90.0
 MAX_ERROR_TEXT = 200  # of a non-JSON error body (e.g. a proxy page)
 
 Contract = TypeVar("Contract", bound=BaseModel)
@@ -116,6 +118,10 @@ class ApiClient:
     def health(self) -> HealthResponse:
         return self._call("GET", "/health", HealthResponse)
 
+    def wake(self) -> HealthResponse:
+        """`/health` with time for a sleeping Render service to boot (the dashboard calls it before its reads)."""
+        return self._call("GET", "/health", HealthResponse, timeout=WAKE_TIMEOUT)
+
     def metrics(self, days: int = 7) -> LiveMetrics:
         return self._call("GET", "/metrics", LiveMetrics, params={"days": days})
 
@@ -137,7 +143,8 @@ class ApiClient:
         try:
             response = self._http.request(method, path, headers=headers, timeout=timeout, **kwargs)
         except httpx.TimeoutException as exc:
-            raise ApiUnavailableError(f"The API at {self.base_url} did not answer in time ({path})",
+            raise ApiUnavailableError(f"The API at {self.base_url} did not answer in time ({path}); if it was "
+                                      "asleep on Render, it may still be starting: reload in a minute",
                                       request_id) from exc
         except httpx.RequestError as exc:  # connection, protocol or body decoding failures
             raise ApiUnavailableError(f"Cannot reach the API at {self.base_url} ({type(exc).__name__})",
