@@ -181,7 +181,8 @@ más infraestructura sin beneficio.
 - `dsia-dataset` es un productor externo: solo se consume su CSV, nunca se importa su código.
 - El CSV solo se lee en la ingesta. Después, la **base de datos es la fuente de verdad**.
 - El dashboard solo habla HTTP con la API; nunca accede a la BD ni al CSV. Lo hace a través de
-  `dashboard/api_client.py` (`API_URL`, *timeouts*, cuerpo de error → `ApiError` con su `request_id`), que devuelve
+  `dashboard/api_client.py` (`API_URL`, *timeouts*, cuerpo de error → `ApiError` con su `request_id`; antes de leer,
+  `wake()` da hasta 90 s a una API que Render ha dormido), que devuelve
   los mismos contratos Pydantic de la API (`domain.models`, `api.schemas`); un test comprueba que el dashboard no
   importa nada más del paquete (ni BD ni servicios).
 - La orquestación `ingest` → `train` (si hace falta) → `forecast` es un servicio, `PipelineService`

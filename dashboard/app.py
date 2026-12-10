@@ -32,4 +32,5 @@ except ValueError as error:  # a malformed API_URL: say so instead of a tracebac
     st.error(str(error), title="The dashboard is misconfigured", icon=":material/settings:")
     st.stop()
 st.caption(f"Hourly demand in MW, Madrid time · data from the API at {api_url}")
+state.ensure_awake()
 page.run()

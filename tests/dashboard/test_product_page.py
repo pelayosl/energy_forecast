@@ -103,6 +103,33 @@ def test_an_unreachable_api_is_an_error_not_a_crash(open_app):
     assert not app.info  # not "no forecast yet": we don't know
 
 
+def test_the_api_is_woken_once_before_the_first_read(open_app, client, monkeypatch):
+    """A sleeping Render API gets up to 90 s on the first load, not the 10 s of a read; reruns don't wait again."""
+    calls = []
+    wake = client.wake
+    monkeypatch.setattr(client, "wake", lambda: calls.append("wake") or wake())
+    latest = client.latest_forecast
+    monkeypatch.setattr(client, "latest_forecast", lambda: calls.append("latest") or latest())
+
+    app = open_app(client)
+    app.run()
+
+    assert calls[:2] == ["wake", "latest"]
+    assert calls.count("wake") == 1
+
+
+def test_a_failed_wake_up_leaves_the_error_to_the_page(open_app):
+    def time_out(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("asleep")
+
+    app = open_app(mock_client(time_out))
+
+    actions = [e["action"] for e in app.session_state[state.ERRORS_KEY]]
+    assert "Load the latest forecast" in actions  # the page's own calls report it, each with its request id
+    assert not any("wak" in action.lower() for action in actions)
+    assert "reload in a minute" in app.error[0].value
+
+
 def test_an_invalid_api_url_is_a_message_not_a_traceback(monkeypatch):
     monkeypatch.setenv("API_URL", "my-api.onrender.com")
     st.cache_resource.clear()
